@@ -114,7 +114,7 @@ def _start_analysis(repo, cfg, project_root: Path, song_dir: Path, song: str, ve
             return "Nothing changed since the last analysis."
         info = repo.get_song(song) or {}
         recs, _results, _has = recommendations_for(
-            repo, cfg, res["version_id"], reference_range_key(info.get("style", ""), info.get("instrumental", False))
+            repo, cfg, res["version_id"], reference_range_key(info.get("style", ""), info.get("instrumental", False), song=song)
         )
         n_fix = sum(r.severity == "fix" for r in recs)
         n_check = sum(r.severity == "check" for r in recs)
@@ -140,19 +140,34 @@ def _apply_pending_state(songs: dict[str, Path]) -> None:
     pick = st.session_state.get("up_song_pick")
     if (st.session_state.get("up_song_mode") == "Add to an existing song" and pick in songs
             and st.session_state.get("_up_last_pick") != pick):
-        info = load_song_yaml(songs[pick])
-        st.session_state.update({
-            "_up_last_pick": pick, "up_style": info.style, "up_bpm": float(info.bpm),
-            "up_instrumental": bool(info.instrumental), "up_version": _next_version(songs[pick]),
-        })
+        st.session_state.update(_song_defaults(pick, songs[pick]))
+
+
+def _song_defaults(pick: str, song_dir: Path) -> dict:
+    """What the form should show for an existing song: its BPM (unless it was only detected),
+    whether it's an instrumental, and the next version name."""
+    info = load_song_yaml(song_dir)
+    detected = bool((load_yaml(song_dir / "song.yaml") or {}).get("bpm_detected"))
+    return {"_up_last_pick": pick, "up_bpm_text": "" if (detected or not info.bpm) else f"{info.bpm:g}",
+            "up_instrumental": bool(info.instrumental), "up_version": _next_version(song_dir)}
+
+
+def load_yaml(path: Path) -> dict:
+    import yaml
+
+    try:
+        return yaml.safe_load(path.read_text()) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
 
 
 def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
     _apply_pending_state(songs)
     st.subheader("Add a mix")
     theme.callout(
-        "<b>Three steps:</b> drop in your bounces, tell us which song they belong to, then analyze. "
-        "Each time you re-bounce a song, add it as a new version (v1, v2, v3…) so you can see what changed."
+        "<b>Drop in your mix, name the song, press Analyze.</b> That's all that's needed: tempo, vocals and the rest are "
+        "worked out for you. Adding the vocal stems as well gives exact reverb readings. Each re-bounce is a new version "
+        "(v1, v2, v3…) so you can see what changed."
     )
 
     # ---- files ----
@@ -167,8 +182,8 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
 
     instrumental = st.checkbox(
         "This song has no vocals (instrumental)", key="up_instrumental",
-        help="You only need the full mix. Vocal measurements are skipped and it is compared against your references "
-             "with their vocals removed.",
+        help="Optional: if you only add the mix, a song with no vocal is spotted automatically. Vocal measurements are "
+             "skipped and it's compared against your references with their vocals removed.",
     )
     sources = widgets.file_source("up_src", label="Drop your bounces here")
     names = list(sources)
@@ -214,15 +229,18 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
     chosen = [n for n in names if n in assignment.values()]
     dupes = len(chosen) != len(set(assignment.values())) or len(assignment) != len(chosen)
     derive = not instrumental and "vox_wet" not in assignment and "vox_full" in assignment
-    needed = ("mix",) if instrumental else STEM_NAMES
-    missing = [s for s in needed if s not in assignment and not (s == "vox_wet" and derive)]
+    missing = [] if "mix" in assignment else ["mix"]
+    vocal_stems = [s for s in ("vox_dry", "vox_wet", "inst") if s in assignment or (s == "vox_wet" and derive)]
     if names:
         if derive:
             st.info("No vox_wet given: it will be derived as vox_full minus vox_dry. Both bounces must start at the same point.")
         if dupes:
             st.error("Two files are assigned to the same role.")
         elif missing:
-            st.warning("Still needed: " + ", ".join(missing))
+            st.warning("Which file is the full mix? Pick it above.")
+        elif not instrumental and len(vocal_stems) < 3:
+            st.caption("Just the mix is fine: the vocal is separated out of it, like for your references. Add vox_dry, vox_wet "
+                       "and inst as well (optional) for exact reverb and wet/dry readings.")
 
     # ---- which song ----
     st.markdown("##### Which song is this?")
@@ -238,21 +256,28 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
         widgets.guard("up_song_pick", songs)
         pick = st.selectbox("Song", sorted(songs), key="up_song_pick")
         name = pick
-        st.caption("Style and BPM below are taken from the song; change them if they've changed.")
+        if pick and st.session_state.get("_up_last_pick") != pick:
+            # fill in this song's BPM and next version (applied before the widgets on the rerun)
+            st.session_state["_up_pending"] = _song_defaults(pick, songs[pick])
+            st.rerun()
     else:
         name = st.text_input("Song name", key="up_song_name", placeholder="neon-altar",
                              help="Letters, numbers and dashes only.").strip()
 
     st.session_state.setdefault("up_version", "v1")
-    c1, c2, c3 = st.columns([2, 1, 1])
-    with c1:
-        style = widgets.style_picker(
-            "Genre / sound", "up_style", cfg, repo, project_root,
-            help="The reference library this song is compared against. References belong to a style, not a song: "
-                 "every song with the same style shares the same references.",
-        )
-    st.session_state.setdefault("up_bpm", 120.0)
-    bpm = c2.number_input("BPM", min_value=40.0, max_value=260.0, key="up_bpm")
+    c2, c3 = st.columns(2)
+    bpm_text = c2.text_input("BPM (optional)", key="up_bpm_text", placeholder="detected automatically",
+                             help="Leave it blank and the tempo is detected from the mix. Type it in if you know it: bar "
+                                  "numbers in the results are only as right as the tempo.")
+    bpm = None
+    if bpm_text.strip():
+        try:
+            bpm = float(bpm_text)
+            if not 40 <= bpm <= 260:
+                raise ValueError
+        except ValueError:
+            st.warning("BPM should be a number between 40 and 260, or blank to detect it.")
+            bpm = None
     version = c3.text_input("Version", key="up_version", help="Re-bounced the song? Use a new version name.")
 
     sections_df = None
@@ -278,13 +303,11 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
         st.warning(f"{name} {version.strip()} already exists. Pick a new version name, or tick the box to replace it.")
         replace_ok = st.checkbox(f"Replace {name} {version.strip()} with these files", key="up_replace")
     ready = bool(names) and not dupes and not missing and bool(name) and bool(version.strip()) and replace_ok
-    b1, b2 = st.columns(2)
-    save_only = b1.button("Save only", disabled=not ready, use_container_width=True)
-    go = b2.button("Save and analyze", type="primary", disabled=not ready, use_container_width=True)
     if not ready:
-        why = ("Add all the files" if (not names or missing) else "Two files share a role" if dupes else
+        why = ("Add your mix" if not names else "Pick which file is the full mix" if missing else "Two files share a role" if dupes else
                "Name the song" if not name else "Tick the box above to replace the existing version" if not replace_ok else "Give it a version name")
-        st.caption(f"{why} to enable these buttons.")
+    go = st.button("Analyze" if ready else f"Analyze · {why}", type="primary", disabled=not ready, use_container_width=True)
+    save_only = st.button("Save without analyzing", disabled=not ready, type="tertiary")
     if not (save_only or go):
         return
 
@@ -293,7 +316,7 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
         derive_warnings: list[str] = []
         if derive:
             stem_bytes["vox_wet"], derive_warnings = derive_wet(sources[assignment["vox_full"]](), stem_bytes["vox_dry"])
-        song_dir = save_stems(project_root / "mixes", name, version, style, bpm, stem_bytes, instrumental=instrumental)
+        song_dir = save_stems(project_root / "mixes", name, version, None, bpm, stem_bytes, instrumental=instrumental)
         if derive_warnings:
             st.session_state["derive_warnings"] = derive_warnings
             go = False  # don't auto-analyze a derived stem that looks suspect
@@ -329,7 +352,11 @@ def _render_library(repo, cfg, project_root: Path, songs: dict[str, Path]) -> No
     analyzed = {(r["song_id"], r["version"]) for _i, r in repo.get_all_versions().iterrows()}
     for song, song_dir in songs.items():
         info = load_song_yaml(song_dir)
-        tags = f"{info.style} · {info.bpm:g} BPM" + (" · instrumental" if info.instrumental else "")
+        detected = bool(load_yaml(song_dir / "song.yaml").get("bpm_detected"))
+        tags = " · ".join(t for t in (
+            (f"{info.bpm:g} BPM" + (" (detected)" if detected else "")) if info.bpm else "BPM detected at analysis",
+            "instrumental" if info.instrumental else "",
+        ) if t)
         for version in reversed(_versions(song_dir)):
             c1, c2, c3, c4, c5 = st.columns([3, 1.4, 1.3, 1.3, .6], vertical_alignment="center")
             c1.markdown(f"**{song}** {version}  \n<span style='color:#E3D2F7;font-size:.9rem'>{tags}</span>", unsafe_allow_html=True)
@@ -345,6 +372,7 @@ def _render_library(repo, cfg, project_root: Path, songs: dict[str, Path]) -> No
             if c4.button("View results", key=f"lib_v_{song}_{version}", disabled=not done, use_container_width=True):
                 st.session_state["nav_target"] = "Compare"
                 st.session_state["cmp_song"], st.session_state["cmp_version"] = song, version
+                st.session_state["_current_song"] = song
                 st.rerun()
             with c5.popover("⋯", use_container_width=True):
                 st.caption(f"Delete {song} {version} and its results? This removes the saved audio files.")

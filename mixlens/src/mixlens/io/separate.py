@@ -139,3 +139,39 @@ def separate4_array(audio: np.ndarray, sr: int, cache_dir: str | Path, tag: str)
     tmp_path = tmp_dir / f"{tag}.wav"
     sf.write(str(tmp_path), audio.T, sr)
     return {name: load_wav(p, target_sr=sr)[0] for name, p in separate4(tmp_path, cache_dir).items()}
+
+
+MODEL_6S = "htdemucs_6s"
+STEMS6 = ("drums", "bass", "other", "vocals", "guitar", "piano")
+
+
+def separate6(audio_path: str | Path, cache_dir: str | Path) -> dict[str, Path]:
+    """Split with the 6-stem model, which also pulls out guitar and piano. Rougher than
+    the 4-stem model, so it is only used to ask whether those instruments are there."""
+    audio_path, cache_dir = Path(audio_path), Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    entry_dir = cache_dir / ("s6_" + audio_hash(audio_path))
+    out = {name: entry_dir / f"{name}.wav" for name in STEMS6}
+    if all(p.exists() for p in out.values()):
+        return out
+
+    entry_dir.mkdir(parents=True, exist_ok=True)
+    work = entry_dir / "_work"
+    work.mkdir(exist_ok=True)
+    subprocess.run([*_demucs_cmd(), "-n", MODEL_6S, "-o", str(work), str(audio_path)], check=True)
+    src = work / MODEL_6S / audio_path.stem
+    for name, dest in out.items():
+        shutil.copyfile(src / f"{name}.wav", dest)
+    shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
+def guitar_piano_array(audio: np.ndarray, sr: int, cache_dir: str | Path, tag: str) -> dict[str, np.ndarray]:
+    """Guitar and piano stems of an in-memory (channels, samples) signal."""
+    cache_dir = Path(cache_dir)
+    tmp_dir = cache_dir / "_tmp_inputs"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = tmp_dir / f"{tag}.wav"
+    sf.write(str(tmp_path), audio.T, sr)
+    paths = separate6(tmp_path, cache_dir)
+    return {name: load_wav(paths[name], target_sr=sr)[0] for name in ("guitar", "piano")}

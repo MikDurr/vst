@@ -5,12 +5,14 @@ import pandas as pd
 import streamlit as st
 
 import theme
-from mixlens.compare.glossary import ACTIONS, explain, feature_name, format_value, what_it_measures
+import widgets
+from mixlens.compare.glossary import ACTIONS, explain, feature_name, format_value, pretty_band, what_it_measures
 from mixlens.compare.dynamics import PLR_CUTS, Z_CUTS, summarize_dynamics
-from mixlens.pipeline import recommendations_for, reference_range_key
+from mixlens.compare.plan import write_brief
+from mixlens.pipeline import mix_plan_for, reference_range_key
 from mixlens.compare.balance import build_balance
 from plots import ltas_vs_envelope_figure, space_sheen_scatter
-from views import compare_parts
+from views import compare_parts, vocal_chain
 from views.analyze import _start_analysis
 
 VOCALS, INSTRUMENTALS = "Songs with vocals", "Instrumentals"
@@ -25,10 +27,12 @@ def render(repo, cfg, project_root) -> None:
         return
 
     songs = sorted(versions_df["song_id"].unique())
+    widgets.follow_current_song("cmp_song", songs)
     if st.session_state.get("cmp_song") not in songs:
         st.session_state["cmp_song"] = songs[0]
     c1, c2 = st.columns(2)
     song = c1.selectbox("Song", songs, key="cmp_song")
+    widgets.set_current_song(song)
     song_versions = versions_df[versions_df["song_id"] == song]
     version_opts = sorted(song_versions["version"].unique(), key=lambda v: int(song_versions[song_versions["version"] == v].iloc[0]["version_id"]))
     if st.session_state.get("cmp_version") not in version_opts:
@@ -37,21 +41,36 @@ def render(repo, cfg, project_root) -> None:
     version_id = int(song_versions[song_versions["version"] == version].iloc[0]["version_id"])
 
     info = repo.get_song(song) or {}
-    style, instrumental = info.get("style"), bool(info.get("instrumental"))
-    if not style:
-        st.warning("This song has no style set, so it can't be compared to references.")
-        return
+    style, instrumental = info.get("style") or "", bool(info.get("instrumental"))
+    _render_reference_line(repo, song, style)
 
     refs_have_vocals = True
     if instrumental:
-        kind = st.radio(
-            "Your references are…", [VOCALS, INSTRUMENTALS], horizontal=True, key="cmp_refs_kind",
-            help="Most references have vocals sitting in their midrange. If yours do, we compare your instrumental "
-                 "against them with the vocals removed so it's like for like. If your references are instrumentals, pick the second.",
-        )
+        # Worked out from the references themselves: if the separator finds next to no vocal in
+        # them, they're instrumentals and are compared whole. You can still override it.
+        guessed = _refs_have_vocals(repo, song)
+        with st.expander("Instrumental: how it's compared" + ("" if guessed else " (your references look like instrumentals)")):
+            kind = st.radio(
+                "Your references are…", [VOCALS, INSTRUMENTALS], horizontal=True, key=f"cmp_refs_kind_{song}",
+                index=0 if guessed else 1,
+                help="References with vocals are compared with their vocals removed, so it's like for like with your instrumental.",
+            )
         refs_have_vocals = kind == VOCALS
-    range_key = reference_range_key(style, instrumental, refs_have_vocals)
-    recs, results, has_range = recommendations_for(repo, cfg, version_id, range_key)
+    range_key = reference_range_key(style, instrumental, refs_have_vocals, song=song)
+
+    titles = repo.get_ref_titles(range_key)
+    target = None
+    if titles:
+        everything = "All my references"
+        options = [everything] + sorted(set(titles.values()))
+        widgets.guard("cmp_target", options)
+        choice = st.selectbox("Aim at", options, key="cmp_target",
+                              help="Compare against the whole reference set, or base the arrangement suggestions on one song you're trying to get close to.")
+        if choice != everything:
+            target = next((i for i, t in titles.items() if t == choice), None)
+    result = mix_plan_for(repo, cfg, song, version, version_id, range_key, instrumental, target)
+    recs, results, has_range = result["recs"], result["results"], result["has_range"]
+    arrangement, plan = result["report"], result["plan"]
 
     features_df = repo.get_features(entity="version", entity_id=version_id)
     values = {(r["feature"], r["band"]): float(r["value"]) for _i, r in features_df.iterrows()}
@@ -59,30 +78,31 @@ def render(repo, cfg, project_root) -> None:
     report = build_balance(values, envelopes)
     n_refs = min((e.n for e in envelopes.values()), default=0)
 
-    tab_overview, tab_inst, tab_depth, tab_tone, tab_numbers = st.tabs(
-        ["Overview", "Instruments", "Space & depth", "Tone", "All numbers"]
+    tab_overview, tab_arr, tab_vocal, tab_inst, tab_depth, tab_tone, tab_numbers = st.tabs(
+        ["Overview", "Arrangement", "Vocal chain", "Instruments", "Space & depth", "Tone", "All numbers"]
     )
 
     # ---- Overview: the verdicts and what to do ----
     with tab_overview:
         _render_safety(repo.get_checks(version_id))
-        _render_dynamics(repo, version_id, range_key)
-        st.subheader("What to do next")
-        fixes = [r for r in recs if r.severity == "fix"]
-        checks = [r for r in recs if r.severity == "check"]
-        if fixes or checks:
-            st.markdown(
-                f'<p class="summary-line">{len(fixes)} to fix first, {len(checks)} to take a look at.</p>', unsafe_allow_html=True
-            )
-        elif has_range:
-            theme.callout("<b>Nothing to fix.</b> Every measurement sits inside the range your references cover, and the safety checks pass.")
-        for rec in recs:
-            theme.rec_card(rec)
+        dyn = summarize_dynamics(values, envelopes)
+        trusted = n_refs >= 3
+        depth = f"{report.depth.label}: {report.depth.headline}" if report and report.depth and trusted else ""
+        brief = write_brief(song, version, style, plan, arrangement, [r for r in recs if r.severity == "note"], result["progress"],
+                            dyn.headline if dyn and (dyn.basis != "references" or trusted) else "", depth, instrumental)
+        o1, o2 = st.columns([3, 1.2], vertical_alignment="bottom")
+        with o1:
+            _render_label(repo, version_id)
+        o2.download_button("Download these notes", brief, file_name=f"{song}_{version}_mix_notes.md", mime="text/markdown",
+                           key="brief_download", use_container_width=True)
+        compare_parts.plan_section(plan, result["progress"], recs, arrangement)
+        _render_dynamics(repo, version_id, range_key, result.get("unmastered", False))
         if instrumental:
             st.caption(
                 "Instrumental: vocal measurements don't apply. " + (
-                    "Compared against your references with their vocals removed (approximate: a little vocal bleed remains)."
-                    if refs_have_vocals else "Compared against your references' full mix."
+                    ("Compared against your references with their vocals removed (approximate: a little vocal bleed remains)."
+                     if has_range else "")
+                    if refs_have_vocals else ("Compared against your references' full mix." if has_range else "")
                 )
             )
 
@@ -90,17 +110,31 @@ def render(repo, cfg, project_root) -> None:
         song_dir = project_root / "mixes" / song
         _start_analysis(repo, cfg, project_root, song_dir, song, version, force=True)
 
+    # ---- Arrangement: what plays when, and what could be added ----
+    with tab_arr:
+        if not arrangement.measured:
+            compare_parts.reanalyze_callout("Arrangement analysis isn't available yet.", reanalyze)
+        else:
+            ref_id = target if target is not None else (arrangement.closest[0].ref_id if arrangement.closest else None)
+            compare_parts.arrangement_tab(arrangement, repo.get_timeline("ref", ref_id) if ref_id is not None else None,
+                                          titles.get(ref_id, ""), "the one you're aiming at" if target is not None else "your closest", instrumental)
+            _render_section_names(repo, cfg, project_root, song, version, version_id)
+
+    # ---- Vocal chain: your vocal against your vocal references ----
+    with tab_vocal:
+        vocal_chain.render(repo, cfg, project_root, song, version, version_id, instrumental)
+
     # ---- Instruments: how the elements sit ----
     with tab_inst:
         if report is None:
-            reanalyze_callout("Instrument balance isn't available yet.", reanalyze)
+            compare_parts.reanalyze_callout("Instrument balance isn't available yet.", reanalyze)
         else:
             compare_parts.instruments_tab(report, instrumental, n_refs)
 
     # ---- Space & depth: is it flat? ----
     with tab_depth:
         if report is None:
-            reanalyze_callout("Depth analysis isn't available yet.", reanalyze)
+            compare_parts.reanalyze_callout("Depth analysis isn't available yet.", reanalyze)
         else:
             motion = [r for r in (
                 _motion_row("Stereo image movement", "width_motion", values, envelopes),
@@ -109,7 +143,7 @@ def render(repo, cfg, project_root) -> None:
             ) if r]
             compare_parts.depth_tab(report, motion, n_refs)
         if not instrumental:
-            _render_space_sheen(repo, style, song, version, features_df)
+            _render_space_sheen(repo, reference_range_key(style, False, song=song), song, version, features_df)
 
     # ---- Tone ----
     with tab_tone:
@@ -135,11 +169,11 @@ def render(repo, cfg, project_root) -> None:
                 "a hint only. *flag* is clearly outside.\n"
                 "- A flag isn't an error. If your references don't share the sound you want, the flag is telling you about the references."
             )
-        flagged = [r for r in results if r.level != "ok"]
+        flagged = [r for r in results if r.level != "ok" and r.feature != "arr_tempo"]
         st.markdown("##### Everything outside your references' range")
         if flagged:
             flag_df = pd.DataFrame([
-                {"measurement": feature_name(r.feature) + (f" ({r.band.replace('Hz', ' Hz').replace('|', ' / ')})" if r.band else ""),
+                {"measurement": feature_name(r.feature) + (f" ({pretty_band(r.band)})" if r.band else ""),
                  "how far off": {"flag": "clearly", "watch": "a bit"}[r.level],
                  "you": format_value(r.feature, r.value),
                  "your references": (f"{format_value(r.feature, r.ref_low)} to {format_value(r.feature, r.ref_high)}"
@@ -153,7 +187,33 @@ def render(repo, cfg, project_root) -> None:
                 for feat in sorted({r.feature for r in flagged}):
                     st.markdown(f"**{feature_name(feat)}** (`{feat}`): {what_it_measures(feat)}")
         else:
-            st.success("Nothing outside the range.")
+            st.success("Nothing outside the range.") if n_refs >= 3 else st.caption("Nothing outside the range, but with so few references that doesn't mean much yet.")
+
+
+def _refs_have_vocals(repo, song: str) -> bool:
+    feats = repo.features_for_paths(repo.get_song_refs(song))
+    vox = feats[(feats["feature"] == "stem_level") & (feats["band"] == "vocals")]["value"]
+    return vox.empty or float(vox.median()) > -25
+
+
+def _render_reference_line(repo, song: str, style: str) -> None:
+    """Which references this song is measured against, with a way to change them."""
+    paths = repo.get_song_refs(song)
+    measured = set(repo.ref_tags())
+    n = sum(p in measured for p in paths)
+    if n:
+        text = f"Compared with the <b>{n}</b> reference{'s' if n != 1 else ''} you picked for {song}."
+    elif paths:
+        text = f"None of the references you picked for {song} are measured yet. Measure them on the References page."
+    else:
+        text = f"No references picked for {song} yet. Pick some from your song bank on the References page."
+    c1, c2 = st.columns([5, 1.2])
+    c1.markdown(f"<div style='padding-top:.45rem'>{text}</div>", unsafe_allow_html=True)
+    if c2.button("Change references", key="goto_bank_refs", use_container_width=True):
+        st.session_state["ref_song"] = song
+        st.session_state["_ref_from_compare"] = True
+        st.session_state["nav_target"] = "References"
+        st.rerun()
 
 
 def _motion_row(label, feature, values, envs):
@@ -162,8 +222,8 @@ def _motion_row(label, feature, values, envs):
     return _row(label, feature, "", values, envs)
 
 
-def _render_space_sheen(repo, style: str, song: str, version: str, features_df) -> None:
-    ref_features = repo.get_features_for_style(style, entity="ref")
+def _render_space_sheen(repo, range_key: str, song: str, version: str, features_df) -> None:
+    ref_features = repo.get_features_for_style(range_key, entity="ref")
     rows = []
     for ref_id, group in ref_features.groupby("entity_id"):
         sc, ar = group[group["feature"] == "space_contrast"]["value"], group[group["feature"] == "air_ratio"]["value"]
@@ -200,7 +260,66 @@ def _render_safety(checks: pd.DataFrame) -> None:
     st.markdown(f'<p class="summary-line"><span class="chip {chip[0]}">{chip[1]}</span> &nbsp;{" · ".join(parts)}</p>', unsafe_allow_html=True)
 
 
-def _render_dynamics(repo, version_id: int, range_key: str) -> None:
+def _render_section_names(repo, cfg, project_root, song: str, version: str, version_id: int) -> None:
+    """Name the sections any time, not just at upload. Starts from the sections the app found,
+    in bars; saving re-analyzes in the background so results say 'hook 1' instead of 'bars 33-48'."""
+    from mixlens.io.ingest import save_sections
+    from mixlens.io.sidecar import load_song_yaml
+
+    song_dir = project_root / "mixes" / song
+    if not (song_dir / "song.yaml").exists():
+        return
+    info = load_song_yaml(song_dir)
+    with st.expander("Name your sections (optional)"):
+        timeline = repo.get_timeline("version", version_id) or {}
+        bpm = info.bpm or timeline.get("bpm") or timeline.get("tempo")
+        if info.section_bars:
+            rows = [{"section": n, "first bar": a, "last bar": b} for n, (a, b) in info.section_bars.items()]
+        elif bpm:
+            bar = 240.0 / bpm
+            rows = [{"section": ("big " if s["tier"] == "lift" else "") + f"section {i}", "first bar": int(s["start"] / bar) + 1,
+                     "last bar": max(int(s["start"] / bar) + 1, int(round(s["end"] / bar)))}
+                    for i, s in enumerate(timeline.get("sections", []), 1) if s.get("tier") != "silent"]
+        else:
+            rows = []
+        st.caption("These start from the sections the app found. Rename them (verse 1, hook 1…), fix the bars as shown in "
+                   "your DAW's ruler, add or delete rows, then save. The song is re-analyzed in the background.")
+        edited = st.data_editor(pd.DataFrame(rows or {"section": [], "first bar": [], "last bar": []}), num_rows="dynamic",
+                                use_container_width=True, hide_index=True, key=f"sections_editor_{song}",
+                                column_config={"first bar": st.column_config.NumberColumn(min_value=1, step=1, format="%d"),
+                                               "last bar": st.column_config.NumberColumn(min_value=1, step=1, format="%d")})
+        if st.button("Save sections and update", key=f"btn_sections_{song}"):
+            secs = {str(r["section"]).strip(): (int(r["first bar"]), int(r["last bar"])) for _i, r in edited.iterrows()
+                    if str(r["section"]).strip() and pd.notna(r["first bar"]) and pd.notna(r["last bar"]) and r["last bar"] >= r["first bar"]}
+            save_sections(song_dir, secs)
+            _start_analysis(repo, cfg, project_root, song_dir, song, version, force=True)
+            st.toast("Saved. Updating the analysis in the background.")
+            st.rerun()
+
+
+LABELS = {"held_up": "Still happy", "neutral": "Neutral", "regret": "Wish I'd redone it"}
+
+
+def _render_label(repo, version_id: int) -> None:
+    """How this version is holding up, saved the moment you pick. Feeds the Regret page."""
+    current = repo.get_label(version_id)
+    key = f"label_pick_{version_id}"
+    if key not in st.session_state:
+        st.session_state[key] = current["rating"] if current else None
+
+    def save() -> None:
+        pick = st.session_state.get(key)
+        if pick:
+            old = repo.get_label(version_id) or {}
+            repo.set_label(version_id, pick, tag=old.get("tag") or "", note=old.get("note") or "")
+            st.toast("Saved. Over time, the Regret page shows what your regretted mixes have in common.")
+
+    st.segmented_control("How's this version holding up?", list(LABELS), key=key, format_func=LABELS.get, on_change=save,
+                         help="Optional. Label versions as you revisit them, and once there are enough the Regret page "
+                              "shows what the mixes you wish you'd redone have in common.")
+
+
+def _render_dynamics(repo, version_id: int, range_key: str, unmastered: bool = False) -> None:
     """How compressed is it? One verdict, a gauge, then the measurements behind it."""
     feats = repo.get_features(entity="version", entity_id=version_id)
     values = {(r["feature"], r["band"]): float(r["value"]) for _i, r in feats.iterrows()}
@@ -210,6 +329,9 @@ def _render_dynamics(repo, version_id: int, range_key: str) -> None:
     st.subheader("Dynamics")
     st.caption("How compressed the mix is. Compression can't be read off the audio directly, so this looks at its "
                "effects: flattened short-term dynamics, peaks pinned to the average, lost punch and pumping.")
+    if unmastered:
+        theme.callout("<b>This mix looks unmastered</b> (quiet, with lots of headroom), so it will read as open until it's "
+                      "mastered. Judge this again on the mastered version.")
     if summary.basis == "references":
         theme.dynamics_card(summary, Z_CUTS, -3.0, 3.0)
     else:

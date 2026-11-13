@@ -1,6 +1,7 @@
 """Typer entry point: `mixlens ref|check|analyze|report|diff|label|regret|ui`."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -34,7 +35,8 @@ def _config_path_option() -> Path:
 
 
 def _db_path() -> Path:
-    return PROJECT_ROOT / "mixlens.db"
+    # MIXLENS_DB lets a second instance (testing, a demo) use its own database, as in the UI
+    return Path(os.environ.get("MIXLENS_DB", PROJECT_ROOT / "mixlens.db"))
 
 
 def _references_dir() -> Path:
@@ -79,7 +81,7 @@ def ref_build_envelopes():
     for style in sorted({e.style for e in entries}):
         for key, n in build_style_envelopes(repo, style).items():
             label = "instrumental (vocals removed)" if key.endswith(INSTRUMENTAL_SUFFIX) else "full mix"
-            console.print(f"Built {n} envelope entries for style '{style}' [{label}]")
+            console.print(f"Built {n} envelope entries for style '{style}' ({label})")
 
 
 @ref_app.command("audit")
@@ -95,15 +97,18 @@ def ref_audit():
         if df.empty:
             continue
         result_df = leave_one_out_audit(df, style, lambda v, env: classify_level(v, env, cfg))
-        table = Table(title=f"Leave-one-out audit: {style}")
-        table.add_column("ref_id")
-        table.add_column("n_flags")
-        table.add_column("flagged features")
-        for _idx, row in result_df.sort_values("n_flags", ascending=False).iterrows():
-            style_flag = "[red]" if row["n_flags"] > 3 else ""
-            table.add_row(str(row["entity_id"]), f"{style_flag}{row['n_flags']}", ", ".join(row["flagged"][:6]))
+        titles = repo.get_ref_titles(style)
+        table = Table(title=f"Odd one out: {style}")
+        table.add_column("reference")
+        table.add_column("verdict")
+        table.add_column("areas")
+        table.add_column("differs most in")
+        for _idx, row in result_df.sort_values("n_areas", ascending=False).iterrows():
+            colour = {"odd one out": "[red]", "a bit different": "[yellow]"}.get(row["verdict"], "")
+            table.add_row(titles.get(int(row["entity_id"]), str(row["entity_id"])), f"{colour}{row['verdict']}", str(row["n_areas"]),
+                          ", ".join(row["areas"][:6]))
         console.print(table)
-        console.print("References with > 3 flags may belong to another style or be outliers worth dropping.\n")
+        console.print("An odd one out differs from the others in far more places than they differ from each other.\n")
 
 
 # --------------------------------------------------------------------------
@@ -198,6 +203,53 @@ def report(
         console.print("\n[bold]Hints[/bold]")
         for h in hints:
             console.print(f"  - {h['message']}")
+
+
+@app.command()
+def brief(
+    song: str = typer.Argument(...),
+    version: str = typer.Argument(...),
+    out: Path = typer.Option(None, "--out", "-o", help="Write the notes to this file instead of printing them."),
+    reference: str = typer.Option("", "--reference", "-r", help="Aim at one reference: any part of its title."),
+    refs_full_mix: bool = typer.Option(False, "--refs-full-mix", help="Instrumental songs only: use the references' full mix."),
+):
+    """Full mix notes for one version: what to do, in order, with arrangement suggestions."""
+    from mixlens.compare.balance import build_balance
+    from mixlens.compare.dynamics import summarize_dynamics
+    from mixlens.compare.plan import write_brief
+    from mixlens.compare.recommend import NOTE
+    from mixlens.pipeline import mix_plan_for, reference_range_key
+
+    cfg = load_config(_config_path_option())
+    repo = Repo(_db_path())
+    row = repo.get_versions_for_song(song)
+    row = row[row["version"] == version]
+    info = repo.get_song(song)
+    if row.empty or not info:
+        console.print(f"[red]No analyzed version {song} {version}. Run `mixlens analyze` first.[/red]")
+        raise typer.Exit(1)
+    version_id = int(row.iloc[0]["version_id"])
+    range_key = reference_range_key(info["style"], info["instrumental"], not refs_full_mix, song=song)
+    target = None
+    if reference:
+        titles = repo.get_ref_titles(range_key)
+        hits = [i for i, t in titles.items() if reference.lower() in t.lower()]
+        if len(hits) != 1:
+            console.print(f"[red]'{reference}' matches {len(hits)} references. Available: {', '.join(titles.values()) or 'none'}[/red]")
+            raise typer.Exit(1)
+        target = hits[0]
+    res = mix_plan_for(repo, cfg, song, version, version_id, range_key, info["instrumental"], target)
+    feats = repo.get_features(entity="version", entity_id=version_id)
+    values = {(r["feature"], r["band"]): float(r["value"]) for _i, r in feats.iterrows()}
+    envs = repo.get_envelopes(range_key)
+    dyn, bal = summarize_dynamics(values, envs), build_balance(values, envs)
+    text = write_brief(song, version, info["style"], res["plan"], res["report"], [r for r in res["recs"] if r.severity == NOTE],
+                       res["progress"], dyn.headline if dyn and (dyn.basis != "references" or res["report"].n_set >= 3) else "", f"{bal.depth.label}: {bal.depth.headline}" if bal and bal.depth and res["report"].n_set >= 3 else "", info["instrumental"])
+    if out:
+        out.write_text(text)
+        console.print(f"Wrote {out}")
+    else:
+        console.print(text, markup=False, highlight=False)
 
 
 @app.command()

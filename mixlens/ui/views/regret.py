@@ -31,12 +31,22 @@ def render(repo, cfg) -> None:
     versions_df = repo.get_all_versions()
     if not versions_df.empty:
         songs = sorted(versions_df["song_id"].unique())
-        widgets.guard("reg_song", songs)
+        widgets.follow_current_song("reg_song", songs)
         song = st.selectbox("Song", songs, key="reg_song")
+        widgets.set_current_song(song)
         song_versions = versions_df[versions_df["song_id"] == song]
         v_opts = sorted(song_versions["version"].unique())
         widgets.guard("reg_version", v_opts)
         version = st.selectbox("Version", v_opts, key="reg_version")
+        vid = int(song_versions[song_versions["version"] == (version or v_opts[-1])].iloc[0]["version_id"])
+        if st.session_state.get("_reg_loaded") != vid:
+            # show what this version is already labeled, so saving again doesn't silently overwrite it
+            existing = repo.get_labels()
+            row = existing[existing["version_id"] == vid]
+            st.session_state.update({"_reg_loaded": vid, "reg_rating": row.iloc[0]["rating"] if not row.empty else "held_up",
+                                     "reg_tag": (row.iloc[0]["tag"] or "") if not row.empty else "",
+                                     "reg_note": (row.iloc[0]["note"] or "") if not row.empty else ""})
+            st.rerun()
         rating = st.radio("How do you feel about it now?", ["held_up", "neutral", "regret"], horizontal=True, key="reg_rating",
                           format_func=lambda r: {"held_up": "Still happy with it", "neutral": "Neutral", "regret": "Wish I'd redone it"}[r])
         tag = st.text_input("Tag", key="reg_tag")
@@ -51,10 +61,13 @@ def render(repo, cfg) -> None:
     st.subheader("What separates the mixes you regret")
     labels_df = repo.get_labels()
     features_df = repo.get_features(entity="version")
+    n_up = int((labels_df["rating"] == "held_up").sum()) if not labels_df.empty else 0
+    n_re = int((labels_df["rating"] == "regret").sum()) if not labels_df.empty else 0
     try:
         result = compare_groups(features_df, labels_df)
-    except ValueError as e:
-        st.warning(str(e))
+    except ValueError:
+        theme.callout(f"<b>Not enough labels yet.</b> This needs at least 5 mixes you're still happy with and 5 you wish you'd redone. "
+                      f"So far: {n_up} still happy, {n_re} regretted. Label versions here or on Compare as you revisit them.")
         return
 
     if result.empty:

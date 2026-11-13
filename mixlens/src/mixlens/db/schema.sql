@@ -65,3 +65,27 @@ CREATE TABLE IF NOT EXISTS labels (
     note TEXT,
     labeled_at TEXT
 );
+
+-- What plays when, for the arrangement views: one JSON document per version or reference.
+CREATE TABLE IF NOT EXISTS timelines (
+    entity TEXT CHECK(entity IN ('version','ref')),
+    entity_id INTEGER,
+    payload TEXT,
+    PRIMARY KEY(entity, entity_id)
+);
+
+-- Preferences per song (or '*' for the whole app), as JSON: vocal references, vocal-chain pins.
+CREATE TABLE IF NOT EXISTS prefs (
+    song_id TEXT,
+    key TEXT,
+    value TEXT,
+    PRIMARY KEY(song_id, key)
+);
+
+-- Which bank references each song is compared against (paths as in references.yaml).
+-- A song with none falls back to every reference tagged with its style.
+CREATE TABLE IF NOT EXISTS song_refs (
+    song_id TEXT,
+    path TEXT,
+    PRIMARY KEY(song_id, path)
+);

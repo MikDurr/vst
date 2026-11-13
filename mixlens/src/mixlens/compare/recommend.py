@@ -8,13 +8,14 @@ Three sources, in order of importance:
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import pandas as pd
 
+from mixlens.compare.arrangement import ARRANGEMENT_FEATURES
 from mixlens.compare.deviation import DeviationResult
 from mixlens.compare.balance import BALANCE_FEATURES, describe
-from mixlens.compare.glossary import action_for, band_action, explain, feature_name, format_value
+from mixlens.compare.glossary import action_for, band_action, explain, feature_name, format_value, pretty_band
 
 FIX, CHECK, NOTE = "fix", "check", "note"
 _ORDER = {FIX: 0, CHECK: 1, NOTE: 2}
@@ -27,6 +28,13 @@ class Recommendation:
     why: str
     action: str
     evidence: str = ""
+    stage: str = ""     # where it falls in the mix plan (compare/plan.py)
+
+
+def _with_stage(rec: Recommendation, feature: str) -> Recommendation:
+    from mixlens.compare.plan import stage_for
+
+    return replace(rec, stage=stage_for(feature))
 
 
 def _safety(checks: pd.DataFrame) -> list[Recommendation]:
@@ -57,7 +65,7 @@ def _safety(checks: pd.DataFrame) -> list[Recommendation]:
             recs.append(Recommendation(CHECK, f"The {stem} stem is very hot ({value:.1f} dBFS)",
                 "Stems this close to full scale can clip during the bounce.",
                 "Re-bounce that stem with about 1 dB less level.", f"{value:.1f} dBFS"))
-    return recs
+    return [replace(r, stage="safety") for r in recs]
 
 
 def _sanity(f: dict[tuple[str, str], float]) -> list[Recommendation]:
@@ -67,28 +75,28 @@ def _sanity(f: dict[tuple[str, str], float]) -> list[Recommendation]:
     if lufs is not None and lufs > -8:
         recs.append(Recommendation(CHECK, f"Very loud master ({lufs:.1f} LUFS)",
             "Streaming platforms normalise to around -14 LUFS, so anything this loud is simply turned down.",
-            "Try 2-4 dB less limiting. It will sound the same loudness on Spotify with more punch.", f"{lufs:.1f} LUFS"))
+            "Try 2-4 dB less limiting. It will sound the same loudness on Spotify with more punch.", f"{lufs:.1f} LUFS", "master"))
     if plr is not None and plr < 6:
         recs.append(Recommendation(CHECK, "Heavily limited",
             "Peaks are only a few dB above the average level, so there is little dynamic range left.",
-            "Back the limiter off and let the transients through.", f"PLR {plr:.1f} dB"))
+            "Back the limiter off and let the transients through.", f"PLR {plr:.1f} dB", "master"))
     for band, label in (("sub", "sub bass"), ("low", "low end"), ("mid", "mids"), ("high", "highs")):
         c = g("corr", band)
         if c is not None and c < 0:
             recs.append(Recommendation(CHECK, f"The {label} may cancel in mono",
                 "Left and right are out of phase in this range, so it can thin out on phones, club mono systems and some Bluetooth speakers.",
                 "Check the mix in mono. Common culprits: stereo wideners, chorus and detuned layers. Keep bass below ~120 Hz centred.",
-                f"correlation {c:.2f}"))
+                f"correlation {c:.2f}", "space"))
     d = g("duck_depth_true")
     if d is not None and d <= 0:
         recs.append(Recommendation(CHECK, "The vocal reverb doesn't duck",
             "It sits at the same level while the vocal sings as in the gaps, which can blur words.",
-            action_for("duck_depth_true", "low"), f"{d:.2f} dB"))
+            action_for("duck_depth_true", "low"), f"{d:.2f} dB", "space"))
     p = g("csi_phone_delta")
     if p is not None and p < -0.15:
         recs.append(Recommendation(CHECK, "Words get lost on small speakers",
             "Consonant clarity drops a lot after phone-speaker filtering.",
-            action_for("csi_phone_delta", "low"), f"{p:+.2f}"))
+            action_for("csi_phone_delta", "low"), f"{p:+.2f}", "balance"))
     return recs
 
 
@@ -119,25 +127,29 @@ def _deviations(results: list[DeviationResult], hints: list[dict], rules: dict[s
         concrete = action_for(first.get("feature", ""), first.get("direction", "").replace("_abs", "")) if first else ""
         # a hint's own text is 'diagnosis. what to do'; with no second sentence, use the curated move for it
         action = ". ".join(sentences[1:]) if len(sentences) > 1 else (concrete or h["message"])
-        recs.append(Recommendation(FIX if worst == "flag" else CHECK, sentences[0].rstrip("."),
-                                   "This measurement is outside what your references do.", action, ev))
-    flagged = sorted((r for r in results if r.level != "ok" and r.feature not in covered and r.feature != "band_share"), key=lambda r: -abs(r.z))
+        recs.append(_with_stage(Recommendation(FIX if worst == "flag" else CHECK, sentences[0].rstrip("."),
+                                   "This measurement is outside what your references do.", action, ev), first.get("feature", "")))
+    flagged = sorted((r for r in results if r.level != "ok" and r.feature not in covered and r.feature != "band_share" and r.feature not in ARRANGEMENT_FEATURES and r.feature != "spectral_motion"), key=lambda r: -abs(r.z))
+    # Having more room than the references isn't a problem to fix.
+    flagged = [r for r in flagged if not (r.feature in ("masking", "low_end_overlap") and r.direction == "low")]
+    flagged = [r for r in flagged if r.ref_low is None or format_value(r.feature, r.value) != format_value(r.feature, r.ref_low)
+               or format_value(r.feature, r.value) != format_value(r.feature, r.ref_high)]
     for r in flagged[:10]:
         found = describe(r.feature, r.band, r.direction) if r.feature in BALANCE_FEATURES else None
         if found:
             title, move = found
-            recs.append(Recommendation(FIX if r.level == "flag" else CHECK, title, explain(r.feature, r.direction) or "Outside your references' range.", move, _range(r.feature, r)))
+            recs.append(_with_stage(Recommendation(FIX if r.level == "flag" else CHECK, title, explain(r.feature, r.direction) or "Outside your references' range.", move, _range(r.feature, r)), r.feature))
             continue
-        name = feature_name(r.feature) + (f" ({r.band.replace('Hz', ' Hz')})" if r.band else "")
+        name = feature_name(r.feature) + (f" ({pretty_band(r.band)})" if r.band else "")
         action = band_action(r.band, r.direction) if r.feature == "ltas" else action_for(r.feature, r.direction)
         how = "much " if abs(r.z) > 4 else ""
-        recs.append(Recommendation(
+        recs.append(_with_stage(Recommendation(
             FIX if r.level == "flag" else CHECK,
             f"{name} is {how}{r.direction}er than your references" if r.direction in ("low", "high") else name,
             explain(r.feature, r.direction) or "Outside the range your references cover.",
             action or "Compare this with a reference in solo and adjust the elements that live here if the difference isn't intentional.",
             _range(r.feature, r),
-        ))
+        ), r.feature))
     return recs, covered
 
 
@@ -160,9 +172,9 @@ def recommend(
     recs += deviation_recs
     if not has_reference_range:
         recs.append(Recommendation(NOTE, "Add references to unlock comparisons",
-            "Everything above works without references. To see how the mix sits against the sound you're aiming for, "
-            "add reference songs for this style on the References page.",
-            "Open References, add 8-20 songs you love the mix of, and click Measure references."))
+            "Safety and sanity checks work without references. To see how the mix sits against the sound you're aiming for, "
+            "tick reference songs for this song on the References page.",
+            "Open References and tick 8-20 songs you love the mix of (it can pick the closest ones for you). They're measured automatically."))
     seen: set[str] = set()
     unique = [r for r in recs if not (r.title in seen or seen.add(r.title))]
     return sorted(unique, key=lambda r: _ORDER[r.severity])

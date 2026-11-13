@@ -83,11 +83,26 @@ GLOSSARY: dict[str, tuple[str, str, str, str]] = {
     "stem_centroid": ("Brightness of each element", "How bright each element is (where its energy is centred).", "Darker than your references.", "Brighter than your references."),
     "stem_crest": ("Dynamics of each element", "How dynamic each element is (peak versus average).", "More compressed than your references.", "More dynamic than your references."),
     "band_share": ("Who owns each frequency range", "The share of each frequency range's energy held by each element.", "Owns less of that range.", "Owns more of that range."),
-    "kick_bass_ratio": ("Kick versus bass", "Level of the drums' low end against the bass's low end (30-100 Hz).", "Bass-heavy low end.", "Kick-heavy low end."),
+    "kick_bass_ratio": ("Kick versus bass", "Level of the drums' low end against the bass's low end (30-100 Hz).", "The bass is carrying more of the bottom than the kick, compared with your references.", "The kick is carrying more of the bottom than the bass, compared with your references."),
     "low_end_overlap": ("Kick and bass hitting together", "How often the kick and bass are loud at the same moment (0 to 100%).", "They take turns.", "They hit together a lot, so the low end can clash."),
     "masking": ("Elements crowding each other", "How much two elements fill the same frequencies at the same time and level (0 to 100%).", "Plenty of room between them.", "Crowded: they are likely to mask each other."),
     "width_motion": ("Stereo-image movement", "How much the stereo width of the highs changes over the song.", "A static image, which sounds flat.", "A moving, lively image."),
     "spectral_motion": ("Tonal movement", "How much the tonal balance changes over the song.", "The tone barely changes, which sounds flat.", "The tone evolves through the song."),
+    "layer_presence": ("How much each element plays", "Share of the big or quieter sections in which each element is playing.", "Plays less than in your references.", "Plays more than in your references."),
+    "layer_level": ("Element level by section type", "How loud each element is against the mix, in the big and quieter sections separately.", "Further back than in your references.", "Further forward than in your references."),
+    "layer_width": ("Element width by section type", "Stereo width of each element in the big and quieter sections separately.", "Narrower than your references.", "Wider than your references."),
+    "hat_rate": ("Hi-hat activity", "Hits per second in the hi-hat range, leaving out the kick's and snare's own clicks.", "Sparser than your references.", "Busier than your references."),
+    "perc_rate": ("Percussion activity", "Hits per second in the snare, clap and percussion range.", "Sparser than your references.", "Busier than your references."),
+    "harm_density": ("Harmonic fullness", "Rough number of different notes ringing at once in the harmonic parts.", "Thinner chords than your references.", "Fuller chords than your references."),
+    "harm_register": ("Harmonic parts by register", "How much energy the harmonic parts carry in each register, against the mix.", "A gap in that register.", "More there than your references."),
+    "arr_lift": ("Step up into big sections", "How much louder, brighter, wider and fuller the big sections are than the quieter ones.", "A smaller step up than your references.", "A bigger step up than your references."),
+    "arr_lift_share": ("Time in big sections", "Share of the song spent in its big sections.", "Less of the song is big.", "More of the song is big."),
+    "arr_layers": ("Elements playing at once", "Average number of elements playing in the big or quieter sections.", "Fewer than your references.", "More than your references."),
+    "arr_growth": ("Growth over the song", "How much the last big section outgrows the first.", "Grows less than your references.", "Grows more than your references."),
+    "arr_events": ("Arrangement changes", "How often elements enter or leave, per minute.", "A more static arrangement.", "A busier arrangement."),
+    "arr_drops": ("Drops after the first big section", "How many times the song drops down after its first big section.", "Stays big for longer than your references.", "Drops down more than your references."),
+    "arr_first_lift": ("Time to the first big section", "Seconds until the song's first big section.", "Gets there sooner than your references.", "Takes longer than your references."),
+    "arr_tempo": ("Tempo", "The song's tempo, typed in for your mix and estimated for references.", "Slower than your references.", "Faster than your references."),
     "vox_crest": ("Vocal dynamics", "Short-term crest on the vocal stem.",
                   "Over-flattened vocal.", "Uncontrolled vocal peaks."),
     "vox_floor_true": ("Vocal gap noise", "Level of the dry vocal in gaps between phrases, relative to the phrases.",
@@ -214,13 +229,15 @@ def action_for(feature: str, direction: str) -> str:
 # Units for quoting values the way a producer reads them.
 UNITS: dict[str, str] = {
     "lufs_i": "LUFS", "lra": "LU", "plr": "dB", "crest": "dB", "st_crest": "dB", "transient_ratio": "dB", "pump_depth": "dB",
-    "band_crest": "dB", "vir_med": "dB", "vir_iqr": "dB", "vir_section": "dB", "vir_phone": "dB", "vir_mono": "dB",
+    "band_crest": "dB", "vir_med": "LU", "vir_iqr": "LU", "vir_section": "LU", "vir_phone": "LU", "vir_mono": "LU",
     "vox_consistency": "dB", "vox_harsh": "dB", "vox_sib": "dB", "vox_crest": "dB", "vox_floor_true": "dB", "mask": "dB",
     "vox_tail_level": "dB", "vox_tail_decay": "dB/s", "inst_decay": "dB/s", "space_contrast": "dB/s", "vox_tail_bright": "oct",
     "air_ratio": "dB", "presence_ratio": "dB", "side_mid_air": "dB", "vox_air_ratio": "dB", "hf_density": "dB", "side_mid": "dB",
     "ltas": "dB", "wet_dry_true": "dB", "duck_depth_true": "dB", "predelay_true": "ms", "wet_bright_true": "oct",
     "true_peak": "dBTP", "stem_level": "dB", "stem_width": "dB", "stem_centroid": "oct", "stem_crest": "dB", "kick_bass_ratio": "dB",
     "width_motion": "dB", "spectral_motion": "dB", "band_share": "%", "vir_phone_delta": "dB", "vir_mono_delta": "dB",
+    "layer_presence": "%", "layer_level": "dB", "layer_width": "dB", "hat_rate": "hits/s", "perc_rate": "hits/s", "arr_first_lift": "s", "arr_tempo": "BPM", "arr_drops": "times", "harm_density": "notes",
+    "harm_register": "dB", "arr_lift_share": "%", "arr_layers": "elements", "arr_events": "per min",
 }
 PERCENT = {"low_end_overlap", "masking", "csi", "csi_p10", "csi_phone", "csi_mono", "csi_wash_drop_true", "csi_phone_delta", "csi_mono_delta", "flat_top_ratio"}
 
@@ -254,13 +271,36 @@ for _k in [("ltas", "low"), ("ltas", "high")]:
     pass
 
 
+def pretty_hz(hz: float) -> str:
+    if hz >= 1000:
+        return f"{hz / 1000:.1f} kHz".replace(".0 kHz", " kHz")
+    return f"{hz:.0f} Hz"
+
+
+_ELEMENT_WORDS = {"drums": "drums", "bass": "bass", "other": "synths and pads", "vocals": "vocals", "kick": "kick", "perc": "snare and percussion",
+                  "hats": "hi-hats", "guitar": "guitar", "piano": "keys", "lift": "big sections", "base": "quieter sections"}
+
+
+def pretty_band(band: str) -> str:
+    """A stored band key in words: 'other~drums|mid' -> 'synths and pads vs drums, mid'."""
+    if band.endswith("Hz"):
+        try:
+            return pretty_hz(float(band[:-2]))
+        except ValueError:
+            return band
+    parts = []
+    for piece in band.split("|"):
+        parts.append(" vs ".join(_ELEMENT_WORDS.get(w, w) for w in piece.split("~")))
+    return ", ".join(parts)
+
+
 def band_action(band: str, direction: str) -> str:
     """EQ move for a tonal-balance band like '1000.0Hz'."""
     try:
         hz = float(band.replace("Hz", ""))
     except ValueError:
         return ""
-    label = f"{hz / 1000:.1f} kHz".replace(".0 kHz", " kHz") if hz >= 1000 else f"{hz:.0f} Hz"
+    label = pretty_hz(hz)
     if direction == "high":
-        return f"There's more energy around {label} than in your references. Try a gentle 1-3 dB cut there (a wide dynamic EQ band works well), or check which element is piling up."
-    return f"There's less energy around {label} than in your references. Try a gentle 1-3 dB boost there, or look for an element that could fill it."
+        return f"Try a gentle 1-3 dB cut around {label} (a wide dynamic EQ band works well), or check which element is piling up there."
+    return f"Try a gentle 1-3 dB boost around {label}, or look for an element that could fill it."

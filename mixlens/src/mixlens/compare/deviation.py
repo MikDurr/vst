@@ -21,6 +21,12 @@ class DeviationResult:
     ref_high: float | None = None  # and p90, so messages can say what is normal
 
 
+def uninformative(envelope: Envelope | None) -> bool:
+    """Every reference reads the same (often 0, a measurement that didn't apply to them), so
+    there's no range to sit inside or outside of: better left unsaid than judged."""
+    return envelope is not None and (envelope.p90 - envelope.p10) < 1e-6 and envelope.iqr < 1e-6
+
+
 def robust_z(value: float, envelope: Envelope) -> float:
     """z = (x - median) / (IQR / 1.349)."""
     scale = envelope.iqr / 1.349
@@ -32,7 +38,7 @@ def robust_z(value: float, envelope: Envelope) -> float:
 def classify_level(value: float, envelope: Envelope, cfg: Config) -> str:
     watch_z = cfg.get("deviation.watch_z", 1.5)
     flag_z = cfg.get("deviation.flag_z", 2.5)
-    if envelope.p10 <= value <= envelope.p90:
+    if envelope.p10 <= value <= envelope.p90 or uninformative(envelope):
         return "ok"
     z = abs(robust_z(value, envelope))
     if z > flag_z:

@@ -11,6 +11,8 @@ import html
 
 import streamlit as st
 
+from mixlens.compare.plan import strip_try
+
 # ---- tokens ---------------------------------------------------------------
 BG = "#420068"          # page ground
 BG_DEEP = "#35004F"     # nav bar, wells
@@ -78,6 +80,11 @@ html, body, .stApp, .stApp *, button, input, textarea, select {{
   content:""; position: fixed; inset: 0; z-index: 0; pointer-events: none;
   background: url("data:image/svg+xml;utf8,{_blob_svg()}") center/cover no-repeat;
   opacity: .8; animation: drift 18s ease-in-out infinite alternate;
+  /* decoration lives in the margins: faded right out behind the content column */
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(50% - 640px), rgba(0,0,0,.12) calc(50% - 520px),
+                      rgba(0,0,0,.12) calc(50% + 520px), #000 calc(50% + 640px), #000 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(50% - 640px), rgba(0,0,0,.12) calc(50% - 520px),
+              rgba(0,0,0,.12) calc(50% + 520px), #000 calc(50% + 640px), #000 100%);
 }}
 @keyframes drift {{ from {{ transform: translateY(0) }} to {{ transform: translateY(-14px) }} }}
 @media (prefers-reduced-motion: reduce) {{ .stApp::before {{ animation: none }} }}
@@ -111,26 +118,26 @@ html, body {{ overflow-x: hidden; }}
 .status-pill i {{ width:.65rem; height:.65rem; border-radius:50%; background:{GREEN}; display:inline-block; }}
 
 /* nav radio -> text links with a lime underline */
-.st-key-topbar [role="radiogroup"] {{ gap: .35rem; justify-content: center; }}
+.st-key-topbar [role="radiogroup"] {{ gap: .2rem; justify-content: center; flex-wrap: nowrap; }}
 .st-key-topbar label[data-baseweb="radio"] {{
-  padding: .45rem .95rem; border-radius: 999px; margin: 0; cursor: pointer; white-space: nowrap;
+  padding: .4rem .75rem; border-radius: 999px; margin: 0; cursor: pointer; white-space: nowrap;
   transition: background .25s var(--ease), color .25s var(--ease);
 }}
 .st-key-topbar label[data-baseweb="radio"] > div:first-child {{ display: none; }}
-.st-key-topbar label[data-baseweb="radio"] p {{ font-size: 1.1rem; font-weight: 600; color: {TEXT}; margin: 0; }}
+.st-key-topbar label[data-baseweb="radio"] p {{ font-size: 1rem; font-weight: 650; color: {TEXT}; margin: 0; }}
 .st-key-topbar label[data-baseweb="radio"]:hover {{ background: rgba(255,255,255,.1); }}
 .st-key-topbar label[data-baseweb="radio"]:has(input:checked) {{ background: {LIME}; }}
 .st-key-topbar label[data-baseweb="radio"]:has(input:checked) p {{ color: {BG_DEEP}; font-weight: 800; }}
 .st-key-topbar label[data-baseweb="radio"]:has(input:focus-visible) {{ outline: 3px solid {CYAN}; outline-offset: 2px; }}
 
 /* ---- hero ---- */
-.hero {{ position: relative; padding: 2.6rem 0 1.6rem; }}
+.hero {{ position: relative; padding: 1.4rem 0 1rem; overflow: hidden; }}
 .hero h1 {{
-  padding: 0 !important; font-size: clamp(2.6rem, 5vw, 4rem); line-height: 1.04; letter-spacing: -.035em; font-weight: 900;
+  padding: 0 !important; font-size: clamp(2.1rem, 3.6vw, 3rem); line-height: 1.04; letter-spacing: -.035em; font-weight: 900;
   color: {LIME}; margin: 0 0 .6rem; text-wrap: balance; max-width: 16ch;
 }}
-.hero p {{ font-size: 1.2rem; font-weight: 400; color: {LAVENDER}; margin: 0; max-width: 46ch; text-wrap: pretty; }}
-.hero .conf {{ position:absolute; right: 0; top: 1.2rem; width: min(46%, 440px); height: 240px; pointer-events:none; }}
+.hero p {{ font-size: 1.1rem; font-weight: 400; color: {LAVENDER}; margin: 0; max-width: 52ch; text-wrap: pretty; }}
+.hero .conf {{ position:absolute; right: 0; top: 0; width: min(40%, 380px); height: 100%; pointer-events:none; opacity: .7; }}
 @media (max-width: 760px) {{ .hero .conf {{ display:none }} }}
 
 /* ---- type ---- */
@@ -158,7 +165,9 @@ h1, h2, h3, h4 {{ color: #fff; letter-spacing: -.02em; }}
 [data-testid="stBaseButton-primary"]:active:not(:disabled) {{ transform: translateY(2px); box-shadow: 0 2px 0 rgba(0,0,0,.18); }}
 [data-testid="stBaseButton-secondary"] {{ background: transparent; color: #fff; border: 2px solid rgba(255,255,255,.55); }}
 [data-testid="stBaseButton-secondary"]:hover:not(:disabled) {{ border-color: {LIME}; color: {LIME}; background: rgba(205,245,100,.08); transform: translateY(-2px); }}
-[data-testid^="stBaseButton"]:disabled {{ opacity: .4; cursor: not-allowed; background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(0,0,0,.14) 8px 16px); }}
+[data-testid^="stBaseButton"]:disabled {{ opacity: .6; cursor: not-allowed; background-image: repeating-linear-gradient(135deg, transparent 0 8px, rgba(0,0,0,.14) 8px 16px); }}
+[data-testid="stBaseButton-tertiary"] {{ min-height: 2.2rem; padding: .3rem .4rem; font-size: .98rem; color: {CYAN}; background: transparent; border: 0; }}
+[data-testid="stBaseButton-tertiary"]:hover:not(:disabled) {{ text-decoration: underline; text-underline-offset: 4px; color: {CYAN}; }}
 [data-testid^="stBaseButton"]:focus-visible {{ outline: 3px solid {LIME}; outline-offset: 3px; }}
 
 /* ---- inputs ---- */
@@ -177,14 +186,16 @@ label, [data-testid="stWidgetLabel"] p {{ color: {LAVENDER} !important; font-wei
 [data-testid="stExpander"] details {{ border: 0; }}
 [data-testid="stExpander"] summary {{ padding: 1.05rem 1.4rem; font-weight: 800; font-size: 1.12rem; }}
 [data-testid="stExpander"] summary:hover {{ background: rgba(255,255,255,.06); }}
+[data-testid="stExpander"] details[open] > summary {{ background: transparent; color: #fff; border-bottom: 1px solid var(--line); }}
+[data-testid="stExpander"] summary p {{ color: #fff; }}
 [data-testid="stExpander"] [data-testid="stExpanderDetails"] {{ padding: .4rem 1.4rem 1.4rem; }}
 [data-testid="stExpander"] [data-testid="stExpander"] {{ background: rgba(0,0,0,.2); box-shadow: none; }}
 
 /* help panels: quiet text links, not another box */
-.st-key-help [data-testid="stExpander"] {{ background: transparent; border: 0; box-shadow: none; }}
-.st-key-help [data-testid="stExpander"] summary {{ padding: .4rem 0; font-size: 1rem; color: {CYAN}; font-weight: 700; }}
-.st-key-help [data-testid="stExpander"] summary:hover {{ background: transparent; text-decoration: underline; text-underline-offset: 4px; }}
-.st-key-help [data-testid="stExpanderDetails"] {{ padding: .4rem 0 1rem; }}
+[class*="st-key-help"] [data-testid="stExpander"] {{ background: transparent; border: 0; box-shadow: none; }}
+[class*="st-key-help"] [data-testid="stExpander"] summary {{ padding: .4rem 0; font-size: 1rem; color: {CYAN}; font-weight: 700; }}
+[class*="st-key-help"] [data-testid="stExpander"] summary:hover {{ background: transparent; text-decoration: underline; text-underline-offset: 4px; }}
+[class*="st-key-help"] [data-testid="stExpanderDetails"] {{ padding: .4rem 0 1rem; }}
 h1, h2, h3, h4, h5, .hero {{ scroll-margin-top: 90px; }}
 .tile {{ background: {PANEL}; border: 1px solid var(--line); border-radius: 20px; padding: 1.2rem 1.4rem; height: 100%; }}
 .tile .big {{ font-size: 2.4rem; font-weight: 900; letter-spacing: -.03em; color: {LIME}; line-height: 1.1; }}
@@ -234,14 +245,31 @@ hr {{ border-color: var(--line); }}
   .stApp::before {{ opacity: .22; }}
   .brand span, .status-pill {{ display: none; }}
 }}
+@media (max-width: 1500px) {{ .brand span {{ display: none; }} }}
+@media (max-width: 1300px) {{ .status-pill {{ display: none; }} }}
 @media (max-width: 760px) {{
-  .st-key-topbar [role="radiogroup"] {{ justify-content: flex-start; flex-wrap: wrap; gap: .25rem; }}
-  .st-key-topbar label[data-baseweb="radio"] {{ padding: .35rem .8rem; }}
-  .st-key-topbar [data-testid="stHorizontalBlock"] {{ flex-wrap: wrap; gap: .8rem; }}
+  .st-key-topbar {{ position: static; padding: .5rem 1rem; }}
+  .st-key-topbar [role="radiogroup"] {{ justify-content: flex-start; overflow-x: auto; scrollbar-width: none; }}
+  .st-key-topbar label[data-baseweb="radio"] {{ padding: .35rem .7rem; }}
+  .st-key-topbar [data-testid="stHorizontalBlock"] {{ flex-wrap: wrap; gap: .4rem; }}
   .st-key-topbar [data-testid="stColumn"] {{ min-width: 100% !important; }}
-  [data-testid="stMainBlockContainer"] {{ padding-top: 11rem; }}
-  .hero {{ padding-top: 2rem; }}
+  [data-testid="stMainBlockContainer"] {{ padding-top: 1rem; }}
+  [data-baseweb="tab-list"] {{ top: 0; flex-wrap: nowrap; overflow-x: auto; }}
+  .hero {{ padding-top: 1rem; }}
 }}
+
+/* ---- tabs: pills that stay pinned under the top bar ---- */
+[data-baseweb="tab-list"] {{
+  position: sticky; top: 64px; z-index: 50; gap: .35rem; padding: .5rem 0; flex-wrap: wrap;
+  background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px);
+}}
+[data-baseweb="tab-list"] button[role="tab"] {{
+  border-radius: 999px; padding: .45rem 1rem; background: rgba(255,255,255,.07); border: 1px solid var(--line); height: auto;
+}}
+[data-baseweb="tab-list"] button[role="tab"] p {{ font-size: 1rem; font-weight: 700; color: {TEXT}; }}
+[data-baseweb="tab-list"] button[role="tab"][aria-selected="true"] {{ background: {LIME}; border-color: {LIME}; }}
+[data-baseweb="tab-list"] button[role="tab"][aria-selected="true"] p {{ color: {BG_DEEP}; }}
+[data-baseweb="tab-highlight"], [data-baseweb="tab-border"] {{ display: none; }}
 
 /* ---- recommendation + job cards ---- */
 .rec {{ background: {PANEL}; border: 1px solid var(--line); border-radius: 20px; padding: 1.15rem 1.4rem; margin: .75rem 0;
@@ -249,9 +277,14 @@ hr {{ border-color: var(--line); }}
 .rec .top {{ display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; margin-bottom: .35rem; }}
 .rec h4 {{ margin: 0; font-size: 1.25rem; font-weight: 800; color: #fff; letter-spacing: -.02em; }}
 .rec p {{ margin: .25rem 0; font-size: 1.02rem; line-height: 1.55; color: #E3D2F7; }}
-.rec .try {{ color: {LIME}; font-weight: 700; }}
+.rec .try {{ color: {LIME}; font-weight: 500; }} .rec .try b {{ font-weight: 800; }}
 .rec .ev {{ font-size: .88rem; color: #CDB4EA; margin-top: .45rem; }}
 .chip {{ font-size: .78rem; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; padding: .25rem .7rem; border-radius: 999px; color: {BG_DEEP}; }}
+.chip.add {{ background: {LIME}; }} .chip.raise {{ background: {CYAN}; }} .chip.thin {{ background: {CORAL}; }} .chip.arrange {{ background: {LAVENDER}; }}
+.rec .conf {{ font-size: .86rem; color: #CDB4EA; font-weight: 600; }}
+.rec .where {{ color: #fff; font-weight: 500; }} .rec .caveat {{ color: {YELLOW}; }}
+.plan-stage {{ margin: 1.6rem 0 .2rem; }} .plan-stage h3 {{ margin: 0; color: #fff; font-size: 1.35rem; font-weight: 800; }}
+.plan-stage p {{ margin: .15rem 0 0; color: #CDB4EA; }}
 .chip.fix {{ background: #FF8A8A; }} .chip.check {{ background: {YELLOW}; }} .chip.note {{ background: {LAVENDER}; }} .chip.ok {{ background: {GREEN}; }}
 .job {{ display: flex; align-items: center; gap: 1rem; border-radius: 18px; padding: .9rem 1.3rem; margin: .8rem 0 .3rem; border: 1px solid var(--line); background: {PANEL_HI}; }}
 .job b {{ font-size: 1.08rem; color: #fff; display: block; }} .job span {{ color: #E3D2F7; font-size: .96rem; }}
@@ -282,7 +315,7 @@ def apply() -> None:
 def topbar(pages: list[str], status: str) -> str:
     """Brand, page navigation and a status pill. Returns the selected page."""
     with st.container(key="topbar"):
-        left, mid, right = st.columns([3, 6, 1.7], vertical_alignment="center")
+        left, mid, right = st.columns([2.2, 7.4, 1.6], vertical_alignment="center")
         left.markdown(f'<div class="brand">{LOGO}<b>MixLens</b><span>for producers</span></div>', unsafe_allow_html=True)
         with mid:
             page = st.radio("Page", pages, key="page", horizontal=True, label_visibility="collapsed")
@@ -337,9 +370,28 @@ def rec_card(rec) -> None:
     st.markdown(
         f'<div class="rec"><div class="top"><span class="chip {rec.severity}">{label}</span>'
         f"<h4>{html.escape(rec.title)}</h4></div>"
-        f"<p>{html.escape(rec.why)}</p><p class=\"try\">Try: {html.escape(rec.action)}</p>{ev}</div>",
+        f"<p>{html.escape(rec.why)}</p><p class=\"try\"><b>Try:</b> {html.escape(strip_try(rec.action))}</p>{ev}</div>",
         unsafe_allow_html=True,
     )
+
+
+def suggestion_card(s) -> None:
+    """An arrangement suggestion: what kind of move, how sure we are, and why."""
+    label = {"add": "Add", "raise": "Bring up", "thin": "Thin out", "arrange": "Arrange"}[s.kind]
+    prefix = "Quieter part" if s.tier == "base" and s.element == "contrast" else "Where"
+    where = f'<p class="where">{prefix}: {html.escape(s.where)}</p>' if s.where else ""
+    caveat = f'<p class="caveat">{html.escape(s.caveat)}</p>' if s.caveat else ""
+    st.markdown(
+        f'<div class="rec"><div class="top"><span class="chip {s.kind}">{label}</span><h4>{html.escape(s.title)}</h4></div>'
+        f'<p class="conf">{s.confidence.capitalize()} confidence · {html.escape(s.support)}</p>{where}'
+        f'<p>{html.escape(s.why)}</p><p class="try"><b>Try:</b> {html.escape(strip_try(s.action))}</p>{caveat}'
+        f'<div class="ev">{html.escape(s.evidence)}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def stage_header(title: str, blurb: str) -> None:
+    st.markdown(f'<div class="plan-stage"><h3>{html.escape(title)}</h3><p>{html.escape(blurb)}</p></div>', unsafe_allow_html=True)
 
 
 def job_card(state: str, title: str, body: str) -> None:
@@ -348,6 +400,13 @@ def job_card(state: str, title: str, body: str) -> None:
         f"<span>{html.escape(body)}</span></div></div>",
         unsafe_allow_html=True,
     )
+
+
+def about(text: str, key: str) -> None:
+    """Background on how something is measured: one quiet link instead of a paragraph on top of every tab."""
+    with st.container(key=f"help_{key}"):
+        with st.expander("About these measurements"):
+            st.markdown(text)
 
 
 def callout(html_body: str) -> None:
@@ -363,14 +422,14 @@ def stat_tile(value: str, name: str, blurb: str) -> None:
     )
 
 
-def scroll_to_top() -> None:
-    """Pages open at the top rather than wherever the last page was scrolled to."""
+def scroll_to_top(active: bool = True) -> None:
+    """Pages open at the top rather than wherever the last page was scrolled to. Rendered on
+    every run (doing nothing unless `active`): an element that comes and goes shifts everything
+    after it, which makes Streamlit rebuild the page's tabs and jump back to the first one."""
     import streamlit.components.v1 as components
 
-    components.html(
-        "<script>const m=window.parent.document.querySelector('[data-testid=stMain]');if(m)m.scrollTo(0,0);</script>",
-        height=0,
-    )
+    script = "const m=window.parent.document.querySelector('[data-testid=stMain]');if(m)m.scrollTo(0,0);" if active else ""
+    components.html(f"<script>{script}</script>", height=0)
 
 
 # gauge zone colours, squashed -> very open

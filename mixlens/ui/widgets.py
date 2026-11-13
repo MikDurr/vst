@@ -13,7 +13,7 @@ import yaml
 from mixlens.io.ingest import AUDIO_TYPES
 from mixlens.io.sidecar import load_references_yaml
 
-PERSIST_PREFIXES = ("up_", "ref_", "cmp_", "hist_", "reg_")
+PERSIST_PREFIXES = ("up_", "ref_", "cmp_", "hist_", "reg_", "con_")
 NEW_STYLE = "+ New style…"
 
 
@@ -34,6 +34,25 @@ def guard(key: str, options) -> None:
     kept value can't make a selectbox raise after the data changed."""
     if key in st.session_state and st.session_state[key] not in list(options):
         del st.session_state[key]
+
+
+# ---- the song you're working on ----------------------------------------------
+# Every page has its own song picker, but they follow one shared choice, so picking a song on
+# Compare means References, History and Consistency open on it too.
+CURRENT = "_current_song"
+
+
+def follow_current_song(key: str, options) -> None:
+    """Call before creating the page's song selectbox."""
+    options = list(options)
+    guard(key, options)
+    cur = st.session_state.get(CURRENT)
+    if cur in options and st.session_state.get(key) != cur:
+        st.session_state[key] = cur
+
+
+def set_current_song(song: str) -> None:
+    st.session_state[CURRENT] = song
 
 
 # ---- styles ----------------------------------------------------------------

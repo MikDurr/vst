@@ -34,8 +34,9 @@ def render(repo, cfg) -> None:
         return
 
     songs = sorted(versions_df["song_id"].unique())
-    widgets.guard("hist_song", songs)
+    widgets.follow_current_song("hist_song", songs)
     song = st.selectbox("Song", songs, key="hist_song")
+    widgets.set_current_song(song)
     song_versions = versions_df[versions_df["song_id"] == song].sort_values("version_id")
     instrumental = bool((repo.get_song(song) or {}).get("instrumental"))
     TRACKED_FEATURES = TRACKED_INSTRUMENTAL if instrumental else TRACKED_VOCAL

@@ -32,9 +32,9 @@ def test_second_version_keeps_sections(tmp_path):
     assert yaml.safe_load((d / "song.yaml").read_text())["sections"] == {"a": [0, 5]}
 
 
-def test_missing_stem_and_bad_names(tmp_path):
-    with pytest.raises(ValueError):
-        save_stems(tmp_path, "s", "v1", "dream", 120, {"mix": _wav_bytes()})
+def test_missing_mix_and_bad_names(tmp_path):
+    with pytest.raises(ValueError):  # the full mix is the one file that's always needed
+        save_stems(tmp_path, "s", "v1", "dream", 120, {"inst": _wav_bytes()})
     for bad in ("my_song", "a b", "../x", ""):
         with pytest.raises(ValueError):
             validate_name("Song", bad)
@@ -144,8 +144,10 @@ def test_save_stems_instrumental_needs_only_mix(tmp_path):
     d = save_stems(tmp_path, "beat", "v1", "dream", 128, {"mix": _wav_bytes()}, instrumental=True)
     assert [p.name for p in d.glob("*.wav")] == ["beat__v1__mix.wav"]
     assert yaml.safe_load((d / "song.yaml").read_text())["instrumental"] is True
-    with pytest.raises(ValueError):  # a normal song still requires all four
-        save_stems(tmp_path, "vox", "v1", "dream", 128, {"mix": _wav_bytes()})
+    # A song with vocals can be added from its mix alone, with no style or BPM: both are optional
+    d = save_stems(tmp_path, "vox", "v1", None, None, {"mix": _wav_bytes()})
+    data = yaml.safe_load((d / "song.yaml").read_text())
+    assert data["instrumental"] is False and "bpm" not in data
 
 
 def test_sections_are_entered_in_bars_and_stored_as_seconds_too(tmp_path):

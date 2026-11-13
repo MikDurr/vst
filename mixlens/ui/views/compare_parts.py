@@ -1,13 +1,15 @@
 """The Instruments and Space & depth tabs on the Compare page."""
 from __future__ import annotations
 
+import html
+
 import pandas as pd
 import streamlit as st
 
 import theme
 from mixlens.compare.balance import DEPTH_CUTS, RangeRow, describe
 from mixlens.compare.glossary import format_value
-from plots import range_figure, share_figure
+from plots import arrangement_figure, range_figure, share_figure
 
 
 def _fmt(r: RangeRow) -> str:
@@ -28,23 +30,29 @@ def _findings(rows: list[RangeRow], trusted: bool = True) -> None:
 
 
 def reanalyze_callout(what: str, on_click) -> None:
-    theme.callout(f"<b>{what}</b> This version was analyzed before instrument balance existed, so there's nothing to show yet.")
-    st.button("Analyze this version again", type="primary", on_click=on_click, key="cmp_reanalyze")
+    import jobs
+
+    if jobs.is_running("analyze"):
+        theme.callout(f"<b>{what}</b> This version is being updated to the latest analysis in the background; this fills in "
+                      "when it's done.")
+        return
+    theme.callout(f"<b>{what}</b> This version was analyzed before this analysis existed. It's updated automatically when "
+                  "the app opens, or you can update it now.")
+    st.button("Update it now", on_click=on_click, key=f"reanalyze_{what}")
 
 
 def references_callout() -> None:
     theme.callout(
-        "<b>Add or re-measure your references to compare.</b> Your references were measured before instrument balance "
-        "existed (or there are none yet), so there's no range to compare against. On the References page, click "
-        "<i>Measure</i> (tick 're-measure all' if they show as done)."
+        "<b>Nothing to compare against yet.</b> Tick some references for this song on the References page (it can pick the "
+        "closest ones for you). They're measured automatically."
     )
 
 
 def few_references_callout(n: int) -> None:
     theme.callout(
         f"<b>Only {n} reference{'s' if n != 1 else ''} so far.</b> With so few, your references' range is nearly a single "
-        "point, so nothing can look out of range and the comparisons can't be trusted yet. Add more references for this style "
-        "(at least 3, ideally 8 to 20) and measure them."
+        "point, so nothing can look out of range and the comparisons can't be trusted yet. Tick more references for this song "
+        "(at least 3, ideally 8 to 20)."
     )
 
 
@@ -112,3 +120,103 @@ def depth_tab(report, motion_rows: list[RangeRow], n_refs: int = 99) -> None:
     if motion_rows:
         st.markdown("##### The measurements behind it")
         st.plotly_chart(range_figure(motion_rows, "Movement over the song", _fmt), use_container_width=True)
+
+
+def _item_card(item) -> None:
+    if hasattr(item, "confidence"):
+        theme.suggestion_card(item)
+    else:
+        theme.rec_card(item)
+
+
+def plan_section(plan, progress, recs, report=None) -> None:
+    """Everything to do, in working order. Warnings about the comparison itself come first."""
+    st.subheader("Your mix plan")
+    st.markdown(f'<p class="summary-line">{html.escape(plan.headline)}</p>', unsafe_allow_html=True)
+    for rec in recs:
+        if rec.severity == "note":
+            theme.rec_card(rec)
+    if report and report.fit_warning and report.fit_warning != plan.headline:
+        theme.callout(f"<b>Check your references.</b> {html.escape(report.fit_warning)}")
+    if report and not report.measured and report.has_refs:
+        theme.callout("Use <i>Analyze this version again</i> on the Arrangement tab.")
+    if progress and (progress.resolved or progress.new):
+        theme.callout(f"<b>Since {html.escape(progress.previous)}:</b> {len(progress.resolved)} sorted, {len(progress.new)} new, "
+                      f"{len(progress.remaining)} still open.")
+        with st.expander("What changed"):
+            for t in progress.resolved:
+                st.markdown(f"- Sorted: {t}")
+            for t in progress.new:
+                st.markdown(f"- New: {t}")
+    for stage in plan.stages:
+        theme.stage_header(stage.title, stage.blurb)
+        for item in stage.items[:3]:
+            _item_card(item)
+        rest = stage.items[3:]
+        if rest:
+            with st.expander(f"{len(rest)} more in {stage.title.lower()}"):
+                for item in rest:
+                    _item_card(item)
+
+
+def arrangement_tab(report, ref_timeline, ref_title: str, ref_reason: str, instrumental: bool) -> None:
+    theme.about(
+        "Your mix and each reference are cut into **big sections and quieter sections**, then the app looks at what plays in each. "
+        "Suggestions only appear when your references actually do it. The instrument split comes from an AI separator and can "
+        "mistake one sound for another (a bright synth can read as guitar), so treat these as ideas to try, not facts about your session.",
+        "arrangement")
+    if not report.measured:
+        return
+    if not report.has_refs:
+        references_callout()
+    elif report.n_refs < 3 and not report.target:
+        few_references_callout(report.n_refs)
+    if report.fit_warning:
+        theme.callout(f"<b>Check your references.</b> {html.escape(report.fit_warning)}")
+    if report.timeline and report.timeline.get("levels"):
+        st.markdown("##### What plays when")
+        has_ref = bool(ref_timeline and ref_timeline.get("levels"))
+        st.caption("Brighter means louder." + (" Both songs share one time scale, so you can see how long each stays big." if has_ref else ""))
+        span = max(report.timeline.get("n_sec", 0), (ref_timeline or {}).get("n_sec", 0)) or None
+        bpm = report.timeline.get("bpm")
+        st.plotly_chart(arrangement_figure(report.timeline, "Your mix", x_max=span), use_container_width=True)
+        if has_ref:
+            st.markdown(f"**Reference ({ref_reason}):** {ref_title}")
+            st.plotly_chart(arrangement_figure(ref_timeline, "This reference", x_max=span, bar_bpm=bpm), use_container_width=True)
+
+    if report.has_refs:
+        st.markdown("##### Parts to try")
+        if report.suggestions:
+            for s in report.suggestions:
+                theme.suggestion_card(s)
+        else:
+            st.success("Nothing clearly missing or overdone compared with your references." if report.n_refs >= 3 else
+                       "Nothing stands out, though that doesn't mean much with so few references.")
+        for note in report.notes:
+            st.markdown(f"- {note}")
+        if not report.guitar_checked:
+            st.caption("Guitar and keys weren't checked, because the 6-stem separator didn't run for this version.")
+
+    if report.sections:
+        st.markdown("##### Section by section")
+        st.caption("Sections are found from the audio, so they may not match your song's parts exactly. Add section names when uploading to see them here.")
+        st.dataframe(pd.DataFrame([{
+            "section": s.name, "against your references": s.note or ("in line" if report.has_refs else "-"),
+            "size": "big" if s.tier == "lift" else "quieter", "playing": ", ".join(s.playing) or "nothing", "hats": s.hats,
+        } for s in report.sections]), use_container_width=True, hide_index=True)
+
+    if report.rows and report.has_refs:
+        with st.expander("How much each element plays, against your references"):
+            st.dataframe(pd.DataFrame([{
+                "sections": "big" if r.tier == "lift" else "quieter", "element": r.label, "you": f"{r.you:.0f}%",
+                "references": "-" if r.ref_median is None else f"{r.ref_median:.0f}% (typical)",
+                "references that have it": f"{r.refs_playing} of {r.n}", "result": r.status or "-",
+            } for r in report.rows]), use_container_width=True, hide_index=True)
+
+    if report.closest:
+        single = len(report.closest) == 1
+        st.markdown("##### How your reference differs" if single else "##### Your closest references")
+        st.caption("What that reference has, compared with your mix: arrangement, balance and tone.")
+        for r in report.closest:
+            head = f"**{r.title}**" + ("" if single else f" ({r.similarity:.0f}% similar)")
+            st.markdown(head + (": " + "; ".join(r.differences) + "." if r.differences else ": no big differences."))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from mixlens.compare.deviation import robust_z
+from mixlens.compare.deviation import uninformative, robust_z
 from mixlens.compare.glossary import ACTIONS
 
 BALANCE_FEATURES = {"stem_level", "stem_width", "stem_centroid", "stem_crest", "kick_bass_ratio",
@@ -27,16 +27,16 @@ MOVES = {
     ("stem_level", "low"): "Raise {the} 1-2 dB, or check something isn't masking it. A little saturation helps it cut through.",
     ("stem_width", "low"): "Widen {the}: stereo spread, a chorus or short stereo delay, or doubled layers panned apart. Keep everything below ~120 Hz centred.",
     ("stem_width", "high"): "Narrow {the} a little. Very wide parts thin out in mono and on phones; keep the low end centred.",
-    ("stem_centroid", "low"): "{The} sounds darker than your references. Try a gentle high shelf (+1-2 dB around 8 kHz) or brighter sources.",
-    ("stem_centroid", "high"): "{The} sounds brighter than your references. Check for harshness; a high shelf cut or a de-esser may help.",
-    ("stem_crest", "low"): "{The} is flatter than your references. Ease the compression on it, or slow the attack so transients survive.",
-    ("stem_crest", "high"): "{The} is more dynamic than your references. A touch of compression will sit it more firmly in the mix.",
-    ("kick_bass_ratio", "low"): "The kick is buried under the bass. Sidechain the bass to the kick, or give them separate low ranges (kick around 50-60 Hz, bass 80-120 Hz).",
-    ("kick_bass_ratio", "high"): "The kick dominates the bass. Lift the bass a little, or tame the kick's sub.",
-    ("low_end_overlap", "high"): "Kick and bass hit together a lot, so the low end clashes. Sidechain the bass to the kick, or offset them rhythmically.",
-    ("masking", "high"): "Carve space: cut 2-3 dB from {b} in the range {a} occupies, or pan them apart, or let them take turns with automation or sidechain.",
-    ("width_motion", "low"): "The stereo image never changes. Automate width, or add movement: auto-pan, modulated stereo delays, different panning per section.",
-    ("spectral_motion", "low"): "The tone barely changes over the song. Add filter sweeps, EQ automation, or bring layers in and out between sections.",
+    ("stem_centroid", "low"): "A gentle high shelf (+1-2 dB around 8 kHz) or brighter sources.",
+    ("stem_centroid", "high"): "Check for harshness; a high shelf cut or a de-esser may help.",
+    ("stem_crest", "low"): "Ease the compression on it, or slow the attack so transients survive.",
+    ("stem_crest", "high"): "A touch of compression will sit it more firmly in the mix.",
+    ("kick_bass_ratio", "low"): "Sidechain the bass to the kick, or give them separate low ranges (kick around 50-60 Hz, bass 80-120 Hz).",
+    ("kick_bass_ratio", "high"): "Lift the bass a little, or tame the kick's sub.",
+    ("low_end_overlap", "high"): "Sidechain the bass to the kick, or offset them rhythmically.",
+    ("masking", "high"): "Cut 2-3 dB from {b} in this range to leave room for {a}, or pan them apart, or let them take turns with automation or sidechain.",
+    ("width_motion", "low"): "Automate width, or add movement: auto-pan, modulated stereo delays, different panning per section.",
+    ("spectral_motion", "low"): "Add filter sweeps, EQ automation, or bring layers in and out between sections.",
 }
 
 
@@ -47,10 +47,10 @@ def describe(feature: str, band: str, direction: str) -> tuple[str, str] | None:
     stem = band.split("|")[0]
     if feature in ("stem_level", "stem_width", "stem_centroid", "stem_crest") and stem in STEM_SHORT:
         the = STEM_SHORT[stem]
-        title = {"stem_level": f"{STEM_LABEL[stem]} are {word} than in your references" if stem != "bass" and stem != "drums" else f"The {stem} is {word} than in your references",
-                 "stem_width": f"{STEM_LABEL[stem]} {'are' if stem in ('other', 'vocals') else 'is'} {word} than your references",
+        title = {"stem_level": f"{STEM_LABEL[stem]} are {word} than in your references" if stem != "bass" else f"The bass is {word} than in your references",
+                 "stem_width": f"{STEM_LABEL[stem]} {'is' if stem == 'bass' else 'are'} {word} than your references",
                  "stem_centroid": f"{STEM_LABEL[stem]} sound {word} than your references",
-                 "stem_crest": f"{STEM_LABEL[stem]} {'are' if stem in ('other', 'vocals') else 'is'} {word} than your references"}[feature]
+                 "stem_crest": f"{STEM_LABEL[stem]} {'is' if stem == 'bass' else 'are'} {word} than your references"}[feature]
         return title, MOVES[(feature, direction)].format(the=the, The=the[0].upper() + the[1:])
     if feature == "kick_bass_ratio":
         return f"The low end is {word}", MOVES[(feature, direction)]
@@ -84,6 +84,8 @@ def _row(label, feature, band, values, envs) -> RangeRow | None:
     if v is None:
         return None
     env = envs.get((feature, band))
+    if uninformative(env):
+        return None
     if env is None:
         return RangeRow(label, feature, band, v, None, None, None, "", None)
     z = robust_z(v, env)

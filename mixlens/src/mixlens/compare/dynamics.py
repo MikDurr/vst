@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from mixlens.compare.deviation import robust_z
+from mixlens.compare.deviation import uninformative, robust_z
 from mixlens.compare.glossary import ACTIONS, format_value
 
 SQUASHED, TIGHT, BALANCED, OPEN, VERY_OPEN = "squashed", "tight", "balanced", "open", "very open"
@@ -39,6 +39,13 @@ ADVICE = {
           "(slow attack, fast release) or a little more limiter gain.",
     VERY_OPEN: "Much more dynamic than your references, so it will sound quiet and uneven beside them. Add bus "
                "compression and limiting, and check that a few loud elements aren't driving the peaks.",
+}
+RULE_ADVICE = {
+    SQUASHED: "Peaks are pinned close to the average. Back the limiter off 1-3 dB and let the transients through.",
+    TIGHT: "On the dense side. Fine if you want that; if the drums feel flat, ease the limiter by a dB.",
+    BALANCED: "Typical for a finished master. Add references to compare it with the sound you're after.",
+    OPEN: "More dynamic than most finished masters. Fine if it's deliberate; otherwise add a little bus compression.",
+    VERY_OPEN: "Far more dynamic than most finished masters, so it may sound quiet next to them. Add bus compression and limiting.",
 }
 RULE_NOTE = "No references yet, so this uses a rule of thumb on peak-to-loudness (PLR). Add references for a real comparison."
 
@@ -82,6 +89,8 @@ def _row(name: str, feature: str, band: str, values: dict, envs: dict | None, lo
     if v is None:
         return None
     env = (envs or {}).get((feature, band))
+    if uninformative(env):
+        return None
     if env is None:
         return Row(name, v, None, None, "", None, feature)
     z = robust_z(v, env)
@@ -133,7 +142,7 @@ def summarize_dynamics(values: dict[tuple[str, str], float], envelopes: dict | N
     bands = [r for r in (_row(f"{n} range", "band_crest", b, values, envs) for n, b in
                          (("Low", "low"), ("Mid", "mid"), ("High", "high"))) if r]
 
-    advice = ADVICE[verdict]
+    advice = ADVICE[verdict] if basis == "references" else RULE_ADVICE[verdict]
     squashed_bands = [b.name.split()[0].lower() for b in bands if b.status == "squashed"]
     open_bands = [b.name.split()[0].lower() for b in bands if b.status == "open"]
     def names(items: list[str]) -> str:

@@ -103,6 +103,11 @@ microdynamics:
   pump_window_start_ms: 50.0
   pump_window_end_ms: 300.0
 
+# Arrangement measurements (features/layers.py).
+layers:
+  six_stem: true          # also run the 6-stem model to look for guitar and piano (about doubles analysis time)
+  lift_margin_db: 2.0     # a section within this much of the song's biggest moments counts as a 'big' section
+
 # Translation simulations (section 3.5)
 translation:
   phone_hp_hz: 300.0
@@ -120,7 +125,7 @@ deviation:
 hints:
   - id: csi_low
     conditions: [{feature: csi, direction: low}]
-    message: "Consonants masked. Check the inst 2-5 kHz under the vocal, and csi_wash_drop_true."
+    message: "Consonants are getting masked. Check the instrumental at 2-5 kHz under the vocal, and whether the vocal reverb is washing over the words."
   - id: vir_med_high
     conditions: [{feature: vir_med, direction: high}]
     message: "Vocal sits more forward than your references."

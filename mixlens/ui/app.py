@@ -16,6 +16,7 @@ from mixlens.db.repo import Repo
 
 import jobs
 import theme
+import upkeep
 import widgets
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -37,21 +38,24 @@ def get_config():
 def main() -> None:
     theme.apply()
     widgets.keep_state()
-    pages = ["Analyze", "Compare", "History", "References", "Regret"]
+    repo = get_repo()
+    cfg = get_config()
+    pages = ["Analyze", "Compare", "Consistency", "History", "References"]
+    if not repo.get_labels().empty or st.session_state.get("page") == "Regret":
+        pages.append("Regret")  # appears once you've labeled a version (on Compare)
     # Other pages request navigation via nav_target; it has to be applied
     # before the radio is created, since a widget's state can't change after.
     target = st.session_state.pop("nav_target", None)
     if target in pages:
         st.session_state["page"] = target
-    repo = get_repo()
-    cfg = get_config()
     n_mixes = len(repo.get_all_versions())
     n_refs = int((~repo.list_refs()['path'].str.endswith('#accompaniment')).sum())  # derived rows don't count
-    page = theme.topbar(pages, f"{n_mixes} mix{'es' if n_mixes != 1 else ''} · {n_refs} refs")
+    page = theme.topbar(pages, f"{n_mixes} mix{'es' if n_mixes != 1 else ''} · {n_refs} ref{'s' if n_refs != 1 else ''}")
+    upkeep.run(repo, cfg, PROJECT_ROOT)  # once per session: bring older mixes and references up to date
     jobs.render_banner()
-    if st.session_state.get("_last_page") != page:
-        st.session_state["_last_page"] = page
-        theme.scroll_to_top()
+    changed = st.session_state.get("_last_page") != page
+    st.session_state["_last_page"] = page
+    theme.scroll_to_top(changed)
 
     if page == "Analyze":
         from views import analyze
@@ -61,6 +65,10 @@ def main() -> None:
         from views import compare
 
         compare.render(repo, cfg, PROJECT_ROOT)
+    elif page == "Consistency":
+        from views import consistency
+
+        consistency.render(repo, cfg, PROJECT_ROOT)
     elif page == "History":
         from views import history
 

@@ -62,5 +62,31 @@ def leave_one_out_audit(features_df: pd.DataFrame, style: str, deviation_fn) -> 
             level = deviation_fn(row["value"], env_lookup[key])
             if level == "flag":
                 flags.append(f"{row['feature']}[{row['band']}]" if row["band"] else row["feature"])
-        results.append({"entity_id": ref_id, "n_flags": len(flags), "flagged": flags})
-    return pd.DataFrame(results)
+        areas = sorted({f.split("[")[0] for f in flags}, key=lambda a: -sum(f.split("[")[0] == a for f in flags))
+        results.append({"entity_id": ref_id, "n_flags": len(flags), "flagged": flags, "areas": areas, "n_areas": len(areas)})
+    return add_verdicts(pd.DataFrame(results))
+
+
+ODD, DIFFERENT, FITS = "odd one out", "a bit different", "fits"
+
+
+def add_verdicts(audit: pd.DataFrame) -> pd.DataFrame:
+    """Judge each reference against how different the others are, not a fixed count.
+
+    Every song sits outside the others' range on some of its ~190 measurements: with
+    9 or 10 references the p10-p90 range is close to the second-lowest and
+    second-highest value, so a fixed "more than 3" bar flags every song. What marks
+    an odd one out is standing out far more than the rest of the set does. Areas
+    (a measurement with all its bands) are counted rather than single bands, so one
+    tonal difference doesn't count ten times."""
+    if audit.empty:
+        return audit.assign(verdict=[])
+    typical = float(np.median(audit["n_areas"]))
+    odd_at, different_at = max(1.5 * typical, typical + 5), typical + 3
+
+    def verdict(n: int) -> str:
+        if len(audit) < 4:
+            return FITS
+        return ODD if n >= odd_at else DIFFERENT if n >= different_at else FITS
+
+    return audit.assign(verdict=audit["n_areas"].apply(verdict))

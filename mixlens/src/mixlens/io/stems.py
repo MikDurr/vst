@@ -24,6 +24,12 @@ class StemSet:
     inst: np.ndarray | None
     paths: dict[str, Path]
 
+    @property
+    def has_vocal_stems(self) -> bool:
+        """All of vox_dry, vox_wet and inst: the exact vocal measurements need them. Without
+        them a song with vocals is measured from its mix alone, like a reference."""
+        return self.vox_dry is not None and self.vox_wet is not None and self.inst is not None
+
     def as_dict(self) -> dict[str, np.ndarray]:
         """The stems that exist (an instrumental song only has `mix`, maybe `inst`)."""
         all_stems = {"mix": self.mix, "vox_dry": self.vox_dry, "vox_wet": self.vox_wet, "inst": self.inst}
@@ -69,7 +75,7 @@ def find_stem_set(directory: str | Path, version: str, required: tuple[str, ...]
 def load_stem_set(
     directory: str | Path, version: str, target_sr: int = 44100, instrumental: bool = False
 ) -> StemSet:
-    paths = find_stem_set(directory, version, required=required_stems(instrumental))
+    paths = find_stem_set(directory, version, required=INSTRUMENTAL_REQUIRED)  # only the mix is ever required
     song, _ver, _stem = parse_stem_filename(next(iter(paths.values())))
     audio: dict[str, np.ndarray] = {}
     sr_used = target_sr

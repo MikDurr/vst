@@ -11,7 +11,7 @@ import yaml
 class SongInfo:
     song: str
     style: str
-    bpm: float
+    bpm: float | None  # None until typed in or detected at analysis
     sections: dict[str, tuple[float, float]]
     instrumental: bool = False
     section_bars: dict[str, tuple[int, int]] = field(default_factory=dict)  # as typed: first and last bar, from 1
@@ -20,10 +20,22 @@ class SongInfo:
 @dataclass(frozen=True)
 class RefEntry:
     path: str
-    style: str
+    style: str  # the first tag; kept so older files and per-style tools still work
     artist: str
     title: str
     note: str = ""
+    tags: tuple[str, ...] = ()
+
+    @property
+    def all_tags(self) -> tuple[str, ...]:
+        return self.tags or ((self.style,) if self.style else ())
+
+
+def clean_tags(tags) -> list[str]:
+    """Lower-case, trimmed, no blanks or repeats, in the order given."""
+    if isinstance(tags, str):
+        tags = tags.split(",")
+    return list(dict.fromkeys(t.strip().lower() for t in (tags or []) if t and t.strip()))
 
 
 def load_song_yaml(directory: str | Path) -> SongInfo:
@@ -35,8 +47,8 @@ def load_song_yaml(directory: str | Path) -> SongInfo:
     sections = {name: (float(rng[0]), float(rng[1])) for name, rng in sections_raw.items()}
     return SongInfo(
         song=data["song"],
-        style=data["style"],
-        bpm=float(data["bpm"]),
+        style=str(data.get("style") or ""),
+        bpm=float(data["bpm"]) if data.get("bpm") else None,
         sections=sections,
         instrumental=bool(data.get("instrumental", False)),
         section_bars={n: (int(r[0]), int(r[1])) for n, r in (data.get("section_bars") or {}).items()},
@@ -50,16 +62,22 @@ def load_references_yaml(references_dir: str | Path) -> list[RefEntry]:
     data = yaml.safe_load(p.read_text()) or []
     entries = []
     for row in data:
+        tags = clean_tags(row.get("tags") or [row.get("style", "")])
         entries.append(
             RefEntry(
                 path=row["path"],
-                style=row["style"],
-                artist=row.get("artist", ""),
-                title=row.get("title", ""),
-                note=row.get("note", ""),
+                style=(tags[0] if tags else str(row.get("style", "") or "")),
+                artist=row.get("artist", "") or "",
+                title=row.get("title", "") or "",
+                note=row.get("note", "") or "",
+                tags=tuple(tags),
             )
         )
     return entries
+
+
+def _row(e: RefEntry) -> dict:
+    return {"path": e.path, "style": e.style, "tags": list(e.all_tags), "artist": e.artist, "title": e.title, "note": e.note}
 
 
 def seconds_from_bars(first_bar: int, last_bar: int, bpm: float) -> tuple[float, float]:
@@ -69,18 +87,21 @@ def seconds_from_bars(first_bar: int, last_bar: int, bpm: float) -> tuple[float,
     return (first_bar - 1) * bar, last_bar * bar
 
 
-def bar_from_seconds(t_sec: float, bpm: float) -> float:
+def bar_from_seconds(t_sec: float, bpm: float | None) -> float | None:
     """4/4 bar number, per spec section 2: bar = t * bpm / 240 + 1."""
+    if not bpm:
+        return None
     return t_sec * bpm / 240.0 + 1.0
 
 
-def register_paths(paths: list[Path], style: str, references_dir: str | Path) -> list[RefEntry]:
+def register_paths(paths: list[Path], style, references_dir: str | Path) -> list[RefEntry]:
     """Append any of `paths` (files under `references_dir`) not already in
     references.yaml. Returns just the newly added entries. Doesn't analyze
     anything -- `build-envelopes` picks registered files up later."""
     references_dir = Path(references_dir)
     refs_yaml_path = references_dir / "references.yaml"
     existing_paths = {e.path for e in load_references_yaml(references_dir)}
+    tags = clean_tags(style)  # a single style or a list of tags
 
     new_entries: list[RefEntry] = []
     for p in paths:
@@ -91,15 +112,12 @@ def register_paths(paths: list[Path], style: str, references_dir: str | Path) ->
         rel_str = str(rel)
         if rel_str in existing_paths:
             continue
-        new_entries.append(RefEntry(path=rel_str, style=style, artist="", title=p.stem, note=""))
+        new_entries.append(RefEntry(path=rel_str, style=tags[0] if tags else "", artist="", title=p.stem, note="", tags=tuple(tags)))
         existing_paths.add(rel_str)
 
     if new_entries:
         data = yaml.safe_load(refs_yaml_path.read_text()) if refs_yaml_path.exists() else []
-        data = (data or []) + [
-            {"path": e.path, "style": e.style, "artist": e.artist, "title": e.title, "note": e.note}
-            for e in new_entries
-        ]
+        data = (data or []) + [_row(e) for e in new_entries]
         refs_yaml_path.write_text(yaml.dump(data, sort_keys=False, allow_unicode=True))
     return new_entries
 
@@ -111,13 +129,17 @@ def register_references(patterns: list[str], style: str, references_dir: str | P
     return register_paths(paths, style, references_dir)
 
 
-def update_reference_meta(references_dir: str | Path, path: str, artist: str, title: str, note: str) -> None:
-    """Edit artist/title/note for one registered reference."""
+def update_reference_meta(references_dir: str | Path, path: str, artist: str, title: str, note: str, tags=None) -> None:
+    """Edit artist/title/note (and tags, when given) for one registered reference."""
     refs_yaml_path = Path(references_dir) / "references.yaml"
     data = yaml.safe_load(refs_yaml_path.read_text()) or []
     for row in data:
         if row["path"] == path:
             row.update({"artist": artist, "title": title, "note": note})
+            if tags is not None:
+                cleaned = clean_tags(tags)
+                row["tags"] = cleaned
+                row["style"] = cleaned[0] if cleaned else ""
     refs_yaml_path.write_text(yaml.dump(data, sort_keys=False, allow_unicode=True))
 
 

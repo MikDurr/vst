@@ -30,7 +30,7 @@ def _to_wav24(data: bytes, dest: Path) -> None:
 
 
 def save_stems(
-    mixes_dir: Path, song: str, version: str, style: str, bpm: float, stems: dict[str, bytes],
+    mixes_dir: Path, song: str, version: str, style: str | None, bpm: float | None, stems: dict[str, bytes],
     instrumental: bool = False,
 ) -> Path:
     """Write the stems as `{song}__{version}__{stem}.wav` (normalised to 24-bit
@@ -38,9 +38,8 @@ def save_stems(
     instrumental only needs `mix`; any other stems given are saved too."""
     song = validate_name("Song", song)
     version = validate_name("Version", version)
-    missing = [s for s in (("mix",) if instrumental else STEM_NAMES) if s not in stems]
-    if missing:
-        raise ValueError(f"Missing stems: {', '.join(missing)}")
+    if "mix" not in stems:
+        raise ValueError("The full mix is needed.")
 
     song_dir = mixes_dir / song
     song_dir.mkdir(parents=True, exist_ok=True)
@@ -50,7 +49,12 @@ def save_stems(
     yaml_path = song_dir / "song.yaml"
     existing = yaml.safe_load(yaml_path.read_text()) if yaml_path.exists() else {}
     existing = existing or {}
-    existing.update({"song": song, "style": style, "bpm": float(bpm), "instrumental": bool(instrumental)})
+    existing.update({"song": song, "instrumental": bool(instrumental)})
+    if style is not None:
+        existing["style"] = style
+    existing.setdefault("style", "")
+    if bpm:  # left blank: keep what's known, or detect it at analysis
+        existing.update({"bpm": float(bpm), "bpm_detected": False})
     existing.setdefault("sections", {})
     yaml_path.write_text(yaml.dump(existing, sort_keys=False))
     return song_dir
@@ -63,23 +67,30 @@ def save_sections(song_dir: Path, bars: dict[str, tuple[int, int]]) -> None:
 
     yaml_path = song_dir / "song.yaml"
     data = yaml.safe_load(yaml_path.read_text()) or {}
-    bpm = float(data.get("bpm", 120))
+    bpm = float(data["bpm"]) if data.get("bpm") else None
     data["section_bars"] = {k: [int(a), int(b)] for k, (a, b) in bars.items()}
-    data["sections"] = {k: [round(s, 3) for s in seconds_from_bars(int(a), int(b), bpm)] for k, (a, b) in bars.items()}
+    # Without a tempo yet, the seconds are filled in once the analysis has detected one.
+    data["sections"] = ({k: [round(s, 3) for s in seconds_from_bars(int(a), int(b), bpm)] for k, (a, b) in bars.items()}
+                        if bpm else {})
     yaml_path.write_text(yaml.dump(data, sort_keys=False))
 
 
-def save_references(references_dir: Path, style: str, files: list[tuple[str, bytes]]) -> list[RefEntry]:
+def save_references(references_dir: Path, tags, files: list[tuple[str, bytes]]) -> list[RefEntry]:
     """Write uploaded reference songs untouched (the spec says not to trim or
-    normalise them) into references/<style>/ and register them."""
-    style_dir = references_dir / style
+    normalise them) into references/<first tag>/ and register them with `tags`
+    (a list, or a single style). The folder is only for tidiness: songs are found
+    by their tags, whatever folder they're in."""
+    from mixlens.io.sidecar import clean_tags
+
+    folder = re.sub(r"[^A-Za-z0-9 _-]+", "-", (clean_tags(tags) or ["untagged"])[0]).strip(" -") or "untagged"
+    style_dir = references_dir / folder
     style_dir.mkdir(parents=True, exist_ok=True)
     paths = []
     for name, data in files:
         dest = style_dir / Path(name).name
         dest.write_bytes(data)
         paths.append(dest)
-    return register_paths(paths, style, references_dir)
+    return register_paths(paths, tags, references_dir)
 
 
 # Checked in order: "vox_wet"/"vox_dry" contain "vox", and "instrumental"

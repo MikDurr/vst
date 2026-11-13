@@ -85,6 +85,9 @@ mixlens analyze mixes/neon_altar --version v3 # checks + all features
 mixlens report neon_altar v3                  # safety table, flag table, hints
 mixlens diff neon_altar v2 v3
 
+mixlens brief neon_altar v3 -o notes.md       # full mix notes, in working order
+mixlens brief neon_altar v3 -r "song title"   # aim the suggestions at one reference
+
 mixlens label neon_altar v1 regret --tag buried --note "hook vocal vanished"
 mixlens regret                                # needs >=5 labeled held_up + regret
 
@@ -94,25 +97,73 @@ mixlens ui
 All commands run from the `mixlens/` project root (they read `config.yaml`
 and write `mixlens.db` there).
 
+## What you have to do
+
+Only two things: drop in your mix and name the song. Everything else is optional or automatic:
+
+- **Stems:** the full mix is enough, vocals or not. vox_dry / vox_wet / inst add exact reverb and wet/dry readings.
+- **BPM:** detected from the mix when left blank (marked "detected"). Songs with no vocal are spotted automatically.
+- **References:** tick them per song on References, or press "Tick the N closest" to start from the ones that sound
+  most like your mix. References a song uses are measured automatically.
+- **Keeping up to date:** when the app opens, older mixes and references are brought up to the latest analysis in the
+  background. Your own mixes run in their own lane, so they never wait behind reference measuring.
+
 ## UI
 
 ```bash
 mixlens ui
 ```
 
-opens a Streamlit app with five pages, each backing the CLI commands above:
+opens a Streamlit app with these pages (Regret appears once you've labeled a version on Compare):
 
 | Page | Does |
 |---|---|
 | Analyze | Pick a song + version found under `mixes/`, run peak checks or the full analysis (Demucs + all features) |
-| Compare | Peak-safety banner, LTAS vs. style envelope, flag table with hints, space-vs-sheen scatter |
+| Compare | Peak-safety banner, your mix plan in working order, arrangement suggestions, instrument balance, LTAS vs. style envelope, full flag table |
 | History | Feature trends across a song's versions, plus a two-version diff |
-| References | Register reference files by glob + style, build/rebuild envelopes, leave-one-out audit, feature distributions |
+| Consistency | Your finished songs side by side: what should match across a project (loudness, tone, width, vocal treatment, balance) and what should differ (tempo, energy shape, instrumentation, groove, harmony) |
+| References | One tagged song bank. Each song ticks its own references; tags are only for searching. Measure, edit, delete, odd-one-out check per song |
 | Regret | Label a version held_up/neutral/regret, and once you have 5+ of each, the effect-size ranking |
 
 The Analyze and References pages call the same `pipeline`/`io` functions the
 CLI does — nothing needs to be re-run afterward to pick up what you did in
 the UI, and vice versa; both read and write the same `mixlens.db`.
+
+## Arrangement suggestions
+
+MixLens cuts your mix and every reference into big sections and quieter sections, then measures what plays in
+each: kick, snare and percussion, hi-hats (hits per beat), bass, guitar, keys, harmonic fullness and register,
+and how much the song steps up into its big sections. That produces suggestions like "your biggest sections could
+use another hi-hat layer", with the bars, the numbers and how many references back it up.
+
+- A suggestion appears only when your references actually do the thing, so its quality depends on your set. With
+  fewer than 3 references, everything is marked low confidence.
+- The instrument split is from an AI separator and can mistake one sound for another. Guitar and piano use the
+  6-stem model (`layers.six_stem` in `config.yaml`), which downloads on first use and about doubles analysis time.
+- Re-measure references and re-analyze mixes once after upgrading, or the Arrangement tab has nothing to compare.
+
+## Vocal chain
+
+Compare → **Vocal chain** lays your lead vocal against your vocal references stage by stage, in chain order: tuning
+(how hard and how fast it snaps to notes), EQ (with concrete cut/boost moves), compression, de-essing, saturation,
+reverb and delay (including delay repeats and their note value), width, and vocoder/harmony stacks. Both your vocal and
+the references' are separated out of the full mix by the same model, so they compare like for like.
+
+- Each song's vocal references default to its mix references; pick different ones in the tab.
+- **My style** pins stages that are your sound (hard tuning and vocoder by default): shown, never flagged.
+- Measured automatically in the background (a few seconds per song, since separations are cached).
+
+## Consistency
+
+Pick your songs (the latest version of each by default) and the page compares them with each other, not with
+references:
+
+- **Should match:** each song is compared with the median of the others. A song *stands out* when it's far from
+  the rest while the rest agree; when every song is far from every other, the set is *spread out* instead.
+- **Should differ:** pairs of songs are scored 0-100% alike on each aspect. 50% is about as alike as two random
+  songs from your reference bank; two of your songs well above that are flagged as too alike.
+- How big a difference has to be comes from your reference bank: each measurement is scaled by how much it varies
+  across your references. Mixes that look unmastered (quiet, lots of headroom) are left out of loudness and squash.
 
 ## Calibration
 
