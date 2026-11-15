@@ -200,7 +200,7 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
         st.rerun()
 
     if instrumental:
-        theme.callout("<b>Instrumental:</b> only the full mix is needed. Vocal measurements are skipped, and Compare uses "
+        theme.callout("<b>Instrumental:</b> only the full mix is needed. Vocal measurements are skipped, and the song's page uses "
                       "your references with their vocals removed (approximate, as a little vocal bleed remains).")
         guesses = {n: (g if g in ("mix", "inst") else None) for n, g in guesses.items()}
         if "mix" not in guesses.values():
@@ -370,7 +370,7 @@ def _render_library(repo, cfg, project_root: Path, songs: dict[str, Path]) -> No
                 _start_analysis(repo, cfg, project_root, song_dir, song, version, force=done)
                 st.rerun()
             if c4.button("View results", key=f"lib_v_{song}_{version}", disabled=not done, use_container_width=True):
-                st.session_state["nav_target"] = "Compare"
+                st.session_state["nav_target"] = "Song"
                 st.session_state["cmp_song"], st.session_state["cmp_version"] = song, version
                 st.session_state["_current_song"] = song
                 st.rerun()

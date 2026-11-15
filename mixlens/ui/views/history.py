@@ -1,12 +1,11 @@
-"""History page: vir_med, csi, space_contrast, air_ratio, true_peak across versions."""
+"""History tab on a song's page: vir_med, csi, space_contrast, air_ratio, true_peak across versions."""
 from __future__ import annotations
 
 import pandas as pd
 import streamlit as st
 
-import widgets
-
 import theme
+import widgets
 
 from mixlens.compare.glossary import feature_name, format_value, trend_note, what_it_measures
 
@@ -17,31 +16,19 @@ TRACKED_VOCAL = ["vir_med", "csi", "space_contrast", "air_ratio", "true_peak"]
 TRACKED_INSTRUMENTAL = ["lufs_i", "st_crest", "transient_ratio", "air_ratio", "true_peak"]
 
 
-def render(repo, cfg) -> None:
-    theme.page_header("History", "Follow a song across versions and see what really changed.")
-    with st.expander("How to read this page", expanded=False):
-        st.markdown(
-            "Each chart follows one measurement across the versions of a song, oldest to newest, so you can see "
-            "whether a change actually moved the thing you were trying to fix.\n\n"
-            "- Read the **trend**, not the absolute number. The numbers mean most on the Compare page, against references.\n"
-            "- A metric that barely changes between versions means your edits weren't touching it.\n"
-            "- **Diff two versions** at the bottom lists every measurement that changed, biggest first."
-        )
-
-    versions_df = repo.get_all_versions()
-    if versions_df.empty:
-        st.info("No analyzed versions yet.")
-        return
-
-    songs = sorted(versions_df["song_id"].unique())
-    widgets.follow_current_song("hist_song", songs)
-    song = st.selectbox("Song", songs, key="hist_song")
-    widgets.set_current_song(song)
-    song_versions = versions_df[versions_df["song_id"] == song].sort_values("version_id")
-    instrumental = bool((repo.get_song(song) or {}).get("instrumental"))
+def render_tab(repo, song: str, song_versions: pd.DataFrame, instrumental: bool) -> None:
+    """The History tab on a song's page: each measurement across versions, then a diff of any two."""
+    theme.about(
+        "Each chart follows one measurement across the versions of this song, oldest to newest, so you can see whether a "
+        "change actually moved the thing you were trying to fix. Read the trend, not the absolute number: the numbers mean "
+        "most against your references, on the other tabs. A measurement that barely moves means your edits weren't touching it.",
+        "history")
+    song_versions = song_versions.sort_values("version_id")
     TRACKED_FEATURES = TRACKED_INSTRUMENTAL if instrumental else TRACKED_VOCAL
     if instrumental:
         st.caption("Instrumental song: tracking whole-mix measurements (no vocal measurements apply).")
+    if len(song_versions) < 2:
+        theme.callout("<b>Only one version so far.</b> Analyze the next version of this song and this tab shows what changed.")
 
     rows = []
     for _idx, v in song_versions.iterrows():

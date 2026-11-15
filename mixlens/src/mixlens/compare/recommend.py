@@ -29,12 +29,14 @@ class Recommendation:
     action: str
     evidence: str = ""
     stage: str = ""     # where it falls in the mix plan (compare/plan.py)
+    feature: str = ""   # the measurement behind it, so the plan can fold related ones together
+    band: str = ""
 
 
-def _with_stage(rec: Recommendation, feature: str) -> Recommendation:
+def _with_stage(rec: Recommendation, feature: str, band: str = "") -> Recommendation:
     from mixlens.compare.plan import stage_for
 
-    return replace(rec, stage=stage_for(feature))
+    return replace(rec, stage=stage_for(feature), feature=feature, band=band)
 
 
 def _safety(checks: pd.DataFrame) -> list[Recommendation]:
@@ -129,16 +131,25 @@ def _deviations(results: list[DeviationResult], hints: list[dict], rules: dict[s
         action = ". ".join(sentences[1:]) if len(sentences) > 1 else (concrete or h["message"])
         recs.append(_with_stage(Recommendation(FIX if worst == "flag" else CHECK, sentences[0].rstrip("."),
                                    "This measurement is outside what your references do.", action, ev), first.get("feature", "")))
-    flagged = sorted((r for r in results if r.level != "ok" and r.feature not in covered and r.feature != "band_share" and r.feature not in ARRANGEMENT_FEATURES and r.feature != "spectral_motion"), key=lambda r: -abs(r.z))
+    flagged = sorted((r for r in results if r.level != "ok" and r.feature not in covered and r.feature != "band_share" and r.feature not in ARRANGEMENT_FEATURES and r.feature != "spectral_motion"
+                      # the vocal chain's own measurements are read stage by stage on its tab (and in the plan's Vocal chain stage)
+                      and not r.feature.startswith("vc_")), key=lambda r: -abs(r.z))
     # Having more room than the references isn't a problem to fix.
     flagged = [r for r in flagged if not (r.feature in ("masking", "low_end_overlap") and r.direction == "low")]
     flagged = [r for r in flagged if r.ref_low is None or format_value(r.feature, r.value) != format_value(r.feature, r.ref_low)
                or format_value(r.feature, r.value) != format_value(r.feature, r.ref_high)]
-    for r in flagged[:10]:
+    groups = _ltas_runs(results, flagged)
+    group_of = {r.band: g for g in groups for r in g}
+    for r in flagged:
+        if r.feature == "ltas" and len(group_of.get(r.band, ())) > 1:
+            run = group_of[r.band]
+            if r is max(run, key=lambda x: abs(x.z)):   # one card per run, where its worst band would sit
+                recs.append(_ltas_card(run))
+            continue
         found = describe(r.feature, r.band, r.direction) if r.feature in BALANCE_FEATURES else None
         if found:
             title, move = found
-            recs.append(_with_stage(Recommendation(FIX if r.level == "flag" else CHECK, title, explain(r.feature, r.direction) or "Outside your references' range.", move, _range(r.feature, r)), r.feature))
+            recs.append(_with_stage(Recommendation(FIX if r.level == "flag" else CHECK, title, explain(r.feature, r.direction) or "Outside your references' range.", move, _range(r.feature, r)), r.feature, r.band))
             continue
         name = feature_name(r.feature) + (f" ({pretty_band(r.band)})" if r.band else "")
         action = band_action(r.band, r.direction) if r.feature == "ltas" else action_for(r.feature, r.direction)
@@ -149,8 +160,47 @@ def _deviations(results: list[DeviationResult], hints: list[dict], rules: dict[s
             explain(r.feature, r.direction) or "Outside the range your references cover.",
             action or "Compare this with a reference in solo and adjust the elements that live here if the difference isn't intentional.",
             _range(r.feature, r),
-        ), r.feature))
+        ), r.feature, r.band))
     return recs, covered
+
+
+def _hz(band: str) -> float:
+    try:
+        return float(band.replace("Hz", ""))
+    except ValueError:
+        return 0.0
+
+
+def _ltas_runs(results: list[DeviationResult], flagged: list[DeviationResult]) -> list[list[DeviationResult]]:
+    """Neighbouring tonal-balance bands off in the same direction: one EQ move, not five cards."""
+    bad = {r.band: r for r in flagged if r.feature == "ltas"}
+    runs, run = [], []
+    for band in sorted({r.band for r in results if r.feature == "ltas"}, key=_hz):
+        r = bad.get(band)
+        if r is not None and run and run[-1].direction == r.direction:
+            run.append(r)
+            continue
+        if run:
+            runs.append(run)
+        run = [r] if r is not None else []
+    if run:
+        runs.append(run)
+    return runs
+
+
+def _ltas_card(run: list[DeviationResult]) -> Recommendation:
+    lo, hi = pretty_band(run[0].band), pretty_band(run[-1].band)
+    direction = run[0].direction
+    worst = max(abs(r.z) for r in run)
+    how = "much " if worst > 4 else ""
+    action = (f"Try a broad 1-3 dB cut across {lo} to {hi} (one wide bell or shelf), or check which element is piling up there."
+              if direction == "high" else
+              f"Try a broad 1-3 dB boost across {lo} to {hi} (one wide bell or shelf), or look for an element that could fill that range.")
+    ev = "; ".join(f"{pretty_band(r.band)}: {_range('ltas', r)}" for r in sorted(run, key=lambda r: -abs(r.z))[:3])
+    return _with_stage(Recommendation(FIX if any(r.level == "flag" for r in run) else CHECK,
+                                      f"Tonal balance ({lo} to {hi}) is {how}{direction}er than your references",
+                                      explain("ltas", direction) or "Outside the range your references cover.", action, ev),
+                       "ltas", run[0].band)
 
 
 def recommend(

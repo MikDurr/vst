@@ -13,11 +13,13 @@ from mixlens.compare.recommend import CHECK, FIX, NOTE, Recommendation
 
 MAX_FIX_FIRST = 3  # "Fix first" means nothing on nine cards
 
-SAFETY, ARRANGEMENT, BALANCE, TONE, SPACE, MASTER, OTHER = "safety", "arrangement", "balance", "tone", "space", "master", "other"
+SAFETY, ARRANGEMENT, BALANCE, VOCAL, TONE, SPACE, MASTER, OTHER = (
+    "safety", "arrangement", "balance", "vocal", "tone", "space", "master", "other")
 STAGES = (
     (SAFETY, "Before anything else", "These will cause audible problems on some systems."),
     (ARRANGEMENT, "Arrangement and layers", "Decide what's playing first. It changes everything that comes after."),
     (BALANCE, "Balance", "Levels between the elements, and elements fighting for the same space."),
+    (VOCAL, "Vocal chain", "Your lead vocal against your vocal references, in chain order. Stages you've marked as your style are left alone."),
     (TONE, "Tone", "EQ and top-end moves, once the parts and levels are right."),
     (SPACE, "Space and width", "Reverb, delay and the stereo image."),
     (MASTER, "Dynamics and master", "Bus compression and limiting come last, once the mix feels right."),
@@ -68,11 +70,66 @@ UNMASTERED_BLURB = ("This mix looks unmastered (quiet, with lots of headroom), s
                     "not things to fix in the mix now.")
 
 
+# ---------------------------------------------------------------- findings from the other tabs
+# Vocal-chain stages measure the same things as these whole-vocal measurements, like for like
+# against your vocal references; once a stage is measured, it speaks for them.
+VOCAL_COVERS = {"eq": {"vox_harsh", "vox_air_ratio"}, "deess": {"vox_sib"}, "compression": {"vox_crest"},
+                "space": {"vox_tail_level", "vox_tail_decay", "vox_tail_bright"}}
+VOCAL_TITLES = {
+    "tuning": "Vocal tuning is different from your vocal references",
+    "eq": "The vocal's tone needs EQ to match your vocal references",
+    "compression": "Vocal compression is different from your vocal references",
+    "deess": "Vocal de-essing is different from your vocal references",
+    "saturation": "Vocal saturation is different from your vocal references",
+    "space": "Vocal reverb and delay are different from your vocal references",
+    "width": "Vocal width is different from your vocal references",
+    "vocoder": "Vocoder and harmonies are different from your vocal references",
+}
+
+
+def vocal_items(report) -> tuple[list[Recommendation], set[tuple[str, str]]]:
+    """Plan cards for the vocal-chain stages that differ, and the measurements they cover."""
+    from mixlens.compare.vocalchain import DIFFERS, NOT_MEASURED
+
+    if report is None or not report.measured or report.n_refs < 2:
+        return [], set()
+    items, covered = [], set()
+    for res in report.stages:
+        if res.verdict == NOT_MEASURED:
+            continue
+        covered |= {(f, "") for f in VOCAL_COVERS.get(res.stage.key, ())}
+        if res.verdict != DIFFERS:
+            continue
+        ev = "; ".join(f"{m.metric.label}: you {m.fmt(m.yours)}, references {m.fmt(m.lo)} to {m.fmt(m.hi)}"
+                       for m in res.metrics if m.direction in ("higher", "lower") and m.yours is not None and m.lo is not None)
+        why = res.summary + (" (A rough reading: it can be fooled by the mix.)" if res.stage.rough else "")
+        ev = ev or ("The curve is on the Vocal chain tab." if res.stage.key == "eq" else "")
+        items.append(Recommendation(CHECK, VOCAL_TITLES.get(res.stage.key, f"Vocal {res.stage.title.lower()}"), why,
+                                    " ".join(res.moves) or "Solo your vocal next to a reference vocal and compare.", ev, VOCAL))
+    return items, covered
+
+
+def depth_item(depth) -> tuple[Recommendation | None, set[tuple[str, str]]]:
+    """One card when the mix sounds flat, standing in for the measurements behind that verdict."""
+    from mixlens.compare.balance import A_BIT_FLAT, FLAT
+
+    if depth is None or depth.label not in (FLAT, A_BIT_FLAT) or not depth.flat_parts:
+        return None, set()
+    covered = {tuple(p.split("|")) if "|" in p else (p, "") for p in depth.flat_parts}
+    title = "The mix sounds flat next to your references" if depth.label == FLAT else "The mix is a little flatter than your references"
+    why = ". ".join(depth.drivers) + "." if depth.drivers else depth.headline
+    return Recommendation(FIX if depth.label == FLAT else CHECK, title, why, depth.advice or "Add movement between sections.",
+                          "See the Space & depth tab.", SPACE), covered
+
+
 def build_plan(recs: list[Recommendation], arrangement: ArrangementReport | None, has_range: bool = True,
-               unmastered: bool = False) -> MixPlan:
+               unmastered: bool = False, extra: list[Recommendation] = (), covered: set[tuple[str, str]] = frozenset()) -> MixPlan:
+    """`extra`: cards from the other tabs (depth, vocal chain); `covered`: (feature, band) pairs
+    those cards speak for, so the same thing isn't said twice."""
     by_key = {key: PlanStage(key, title, blurb) for key, title, blurb in STAGES}
     if unmastered:
         by_key[MASTER] = PlanStage(MASTER, "When you master it", UNMASTERED_BLURB)
+    recs = list(extra) + [r for r in recs if (r.feature, r.band) not in covered]
     for rec in recs:
         if rec.severity != NOTE:
             if unmastered and _rec_stage(rec) == MASTER:
@@ -128,6 +185,10 @@ def _headline(stages: list[PlanStage], report: ArrangementReport | None, has_ran
 
 def titles(recs: list[Recommendation], suggestions: list[Suggestion]) -> set[str]:
     return {r.title for r in recs if r.severity != NOTE} | {s.title for s in suggestions}
+
+
+def plan_titles(plan: MixPlan) -> set[str]:
+    return {i.title for s in plan.stages for i in s.items}
 
 
 @dataclass

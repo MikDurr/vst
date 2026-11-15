@@ -95,7 +95,7 @@ def _dismiss(job_id: str) -> None:
 def _see_results(job: Job) -> None:
     _dismiss(job.id)
     if job.kind == "analyze" and job.song:
-        st.session_state["nav_target"] = "Compare"
+        st.session_state["nav_target"] = "Song"
         st.session_state["cmp_song"] = job.song
         st.session_state["_current_song"] = job.song
         st.session_state["cmp_version"] = job.version

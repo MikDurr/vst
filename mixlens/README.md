@@ -64,7 +64,7 @@ Tick **"This song is an instrumental"** when uploading (or set `instrumental: tr
   clarity, reverb space, ducking, wet/dry) are skipped, leaving the whole-mix ones: loudness, dynamics, tonal
   balance, stereo width, top end, punch, pumping.
 - Every reference is also measured on its Demucs **accompaniment** (vocals removed), filed under the style key
-  `<style>::instrumental`. Compare uses that set by default, so an instrumental is judged against references
+  `<style>::instrumental`. A song's page uses that set by default, so an instrumental is judged against references
   without a vocal sitting in their midrange. It is approximate (Demucs leaves a little vocal bleed); pick
   "References' full mix" instead if your references are themselves instrumentals.
 - CLI: `mixlens report <song> <version>` does the same; add `--refs-full-mix` for the full-mix basis.
@@ -114,13 +114,13 @@ Only two things: drop in your mix and name the song. Everything else is optional
 mixlens ui
 ```
 
-opens a Streamlit app with these pages (Regret appears once you've labeled a version on Compare):
+opens a Streamlit app with these pages (Regret appears once you've labeled a version on a song's page):
 
 | Page | Does |
 |---|---|
-| Analyze | Pick a song + version found under `mixes/`, run peak checks or the full analysis (Demucs + all features) |
-| Compare | Peak-safety banner, your mix plan in working order, arrangement suggestions, instrument balance, LTAS vs. style envelope, full flag table |
-| History | Feature trends across a song's versions, plus a two-version diff |
+| Library | Home: every song as a card with its first fix, how many fixes and ideas are open, peak status and what changed since the last version |
+| Analyze | Add a mix (or a new version), run peak checks or the full analysis (Demucs + all features) |
+| Song | One song's page. Overview leads with the mix plan, which gathers every tab's findings in working order (safety, arrangement, balance, vocal chain, tone, space and depth, dynamics). Tabs: Arrangement, Vocal chain, Instruments, Space & depth, Tone, History (trends across versions and a two-version diff), All numbers |
 | Consistency | Your finished songs side by side: what should match across a project (loudness, tone, width, vocal treatment, balance) and what should differ (tempo, energy shape, instrumentation, groove, harmony) |
 | References | One tagged song bank. Each song ticks its own references; tags are only for searching. Measure, edit, delete, odd-one-out check per song |
 | Regret | Label a version held_up/neutral/regret, and once you have 5+ of each, the effect-size ranking |
@@ -144,7 +144,7 @@ use another hi-hat layer", with the bars, the numbers and how many references ba
 
 ## Vocal chain
 
-Compare → **Vocal chain** lays your lead vocal against your vocal references stage by stage, in chain order: tuning
+A song's **Vocal chain** tab lays your lead vocal against your vocal references stage by stage, in chain order: tuning
 (how hard and how fast it snaps to notes), EQ (with concrete cut/boost moves), compression, de-essing, saturation,
 reverb and delay (including delay repeats and their note value), width, and vocoder/harmony stacks. Both your vocal and
 the references' are separated out of the full mix by the same model, so they compare like for like.
@@ -152,6 +152,8 @@ the references' are separated out of the full mix by the same model, so they com
 - Each song's vocal references default to its mix references; pick different ones in the tab.
 - **My style** pins stages that are your sound (hard tuning and vocoder by default): shown, never flagged.
 - Measured automatically in the background (a few seconds per song, since separations are cached).
+- Stages that differ also land in the mix plan's Vocal chain stage, standing in for the older whole-vocal
+  measurements of the same things so nothing is said twice.
 
 ## Consistency
 

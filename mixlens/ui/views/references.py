@@ -32,9 +32,10 @@ def render(repo, cfg, project_root) -> None:
     entries = load_references_yaml(references_dir)
 
     if st.session_state.get("_ref_from_compare"):
-        if st.button("← Back to Compare", key="bank_btn_back"):
+        back_to = st.session_state.get("_current_song") or "your song"
+        if st.button(f"← Back to {back_to}", key="bank_btn_back"):
             st.session_state.pop("_ref_from_compare", None)
-            st.session_state["nav_target"] = "Compare"
+            st.session_state["nav_target"] = "Song"
             st.rerun()
     song = _song_picker(repo, project_root)
     _render_add(repo, cfg, references_dir, entries, song, project_root)

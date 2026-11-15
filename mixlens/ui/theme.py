@@ -286,6 +286,16 @@ hr {{ border-color: var(--line); }}
 .plan-stage {{ margin: 1.6rem 0 .2rem; }} .plan-stage h3 {{ margin: 0; color: #fff; font-size: 1.35rem; font-weight: 800; }}
 .plan-stage p {{ margin: .15rem 0 0; color: #CDB4EA; }}
 .chip.fix {{ background: #FF8A8A; }} .chip.check {{ background: {YELLOW}; }} .chip.note {{ background: {LAVENDER}; }} .chip.ok {{ background: {GREEN}; }}
+[class*="st-key-songcard"] {{ background: {PANEL}; border: 1px solid var(--line); border-radius: 20px; padding: 1.1rem 1.25rem 1.1rem;
+  margin-bottom: .9rem; gap: .6rem; }}
+.song-card .top {{ display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }}
+.song-card h4 {{ margin: 0 .25rem 0 0; font-size: 1.4rem; font-weight: 800; color: #fff; letter-spacing: -.02em; overflow-wrap: anywhere; }}
+.song-card .meta {{ margin: .35rem 0 .5rem; font-size: .9rem; color: {MUTED}; }}
+.song-card .head {{ margin: 0 0 .7rem; font-size: 1rem; line-height: 1.5; color: #E3D2F7; min-height: 3em; }}
+.song-card .counts {{ display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }}
+.song-card {{ margin-bottom: .35rem; }}
+.song-card .more {{ margin: .5rem 0 0; font-size: .9rem; color: {MUTED}; font-weight: 600; }}
+.song-card .since {{ margin: .6rem 0 0; font-size: .88rem; color: {CYAN}; font-weight: 600; }}
 .job {{ display: flex; align-items: center; gap: 1rem; border-radius: 18px; padding: .9rem 1.3rem; margin: .8rem 0 .3rem; border: 1px solid var(--line); background: {PANEL_HI}; }}
 .job b {{ font-size: 1.08rem; color: #fff; display: block; }} .job span {{ color: #E3D2F7; font-size: .96rem; }}
 .job .dot {{ width: 14px; height: 14px; border-radius: 50%; background: {LIME}; flex: none; animation: pulse 1.2s ease-in-out infinite; }}

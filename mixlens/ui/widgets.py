@@ -38,15 +38,20 @@ def guard(key: str, options) -> None:
 
 # ---- the song you're working on ----------------------------------------------
 # Every page has its own song picker, but they follow one shared choice, so picking a song on
-# Compare means References, History and Consistency open on it too.
+# a song's page means References and Consistency open on it too.
 CURRENT = "_current_song"
 
 
 def follow_current_song(key: str, options) -> None:
-    """Call before creating the page's song selectbox."""
+    """Call before creating the page's song selectbox. Moves the picker only when the shared song
+    changed somewhere else since this picker last followed it, so a fresh pick here isn't undone."""
     options = list(options)
     guard(key, options)
     cur = st.session_state.get(CURRENT)
+    seen = f"_followed_{key}"
+    if cur == st.session_state.get(seen):
+        return
+    st.session_state[seen] = cur
     if cur in options and st.session_state.get(key) != cur:
         st.session_state[key] = cur
 

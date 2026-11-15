@@ -244,7 +244,7 @@ def build_vocal_chain(yours: dict, refs: list[dict], pins: set[str], bpm: float 
             moves, curve, differs = eq_moves(yours, refs)
             verdict = NOT_MEASURED if curve is None else PINNED if pinned else DIFFERS if differs else IN_LINE
             summary = ("Your vocal's tone sits inside your references' range." if verdict == IN_LINE else
-                       "Your vocal's tone differs from your references in a few places." if differs else "")
+                       "Your vocal's tone differs from your vocal references in a few places." if differs else "")
             results.append(StageResult(stage, verdict, summary, [] if pinned else moves, [], curve))
             continue
         metrics = [_metric(m, yours, refs) for m in stage.metrics]

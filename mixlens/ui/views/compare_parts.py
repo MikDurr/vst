@@ -1,4 +1,4 @@
-"""The Instruments and Space & depth tabs on the Compare page."""
+"""The tabs on a song's page: plan, arrangement, instruments, space and depth."""
 from __future__ import annotations
 
 import html
@@ -7,7 +7,7 @@ import pandas as pd
 import streamlit as st
 
 import theme
-from mixlens.compare.balance import DEPTH_CUTS, RangeRow, describe
+from mixlens.compare.balance import A_LITTLE, DEPTH_CUTS, RangeRow, describe, is_finding
 from mixlens.compare.glossary import format_value
 from plots import arrangement_figure, range_figure, share_figure
 
@@ -17,10 +17,15 @@ def _fmt(r: RangeRow) -> str:
 
 
 def _findings(rows: list[RangeRow], trusted: bool = True) -> None:
-    """One plain line for each row that sits outside your references."""
-    out = [r for r in rows if r.status not in ("", "in range")]
+    """One plain line for each row clearly outside your references (the same ones that are on
+    the mix plan). Rows just outside the band are named, but not as something to fix."""
+    out = [r for r in rows if is_finding(r)]
+    near = [r for r in rows if r.status.startswith(A_LITTLE)]
     if not out:
-        if rows and rows[0].status and trusted:
+        if near and trusted:
+            st.caption("Nothing far outside your references' range. Just outside: "
+                       + "; ".join(f"{r.label.lower()} ({r.status})" for r in near) + ".")
+        elif rows and rows[0].status and trusted:
             st.success("Everything here sits inside your references' range.")
         return
     for r in sorted(out, key=lambda r: -abs(r.z or 0)):

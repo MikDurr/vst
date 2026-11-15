@@ -1,4 +1,4 @@
-"""Vocal chain tab on Compare: your vocal against your vocal references, stage by stage."""
+"""Vocal chain tab on a song's page: your vocal against your vocal references, stage by stage."""
 from __future__ import annotations
 
 import html

@@ -89,9 +89,26 @@ def _row(label, feature, band, values, envs) -> RangeRow | None:
     if env is None:
         return RangeRow(label, feature, band, v, None, None, None, "", None)
     z = robust_z(v, env)
+    return RangeRow(label, feature, band, v, env.p10, env.p90, env.med, _status(feature, v, env, z), z)
+
+
+WATCH_Z = 1.5        # same as deviation.watch_z: past this, it's a finding (and on the mix plan)
+A_LITTLE = "a little "
+
+
+def _status(feature: str, v: float, env, z: float) -> str:
+    """Matches what the chart draws: inside the shaded band is 'in range'. Just outside it is
+    'a little louder' (visible, but not worth acting on); further out is a finding, the same
+    rule that puts it on the mix plan."""
+    if env.p10 <= v <= env.p90:
+        return "in range"
     words = WORDS.get(feature, ("above", "below"))
-    status = words[0] if z >= 1.0 else words[1] if z <= -1.0 else "in range"
-    return RangeRow(label, feature, band, v, env.p10, env.p90, env.med, status, z)
+    word = words[0] if v > env.p90 else words[1]
+    return word if abs(z) > WATCH_Z else A_LITTLE + word
+
+
+def is_finding(row: RangeRow) -> bool:
+    return row.status not in ("", "in range") and not row.status.startswith(A_LITTLE)
 
 
 # ------------------------------------------------------------------ depth
@@ -104,6 +121,12 @@ DEPTH_NOTES = {
     "stem_width|other": "The synths, guitars and pads are narrower than your references'",
     "lra": "The loudness moves less between sections than your references'",
 }
+DEPTH_MORE = {
+    "width_motion": "The stereo image moves more over the song than your references'",
+    "spectral_motion": "The tone changes more over the song than your references'",
+    "stem_width|other": "The synths, guitars and pads are wider than your references'",
+    "lra": "The loudness moves more between sections than your references'",
+}
 
 
 @dataclass
@@ -113,31 +136,47 @@ class Depth:
     headline: str
     drivers: list[str]
     advice: str
+    flat_parts: list[str] = field(default_factory=list)   # DEPTH_PARTS keys below the references' band
 
 
 def summarize_depth(values: dict, envs: dict) -> Depth | None:
     """How flat or alive the mix sounds, from stereo-image movement, tonal movement,
     the width of the main harmonic layers, and loudness movement between sections.
-    Needs references: 'flat' only means something relative to the sound you want."""
+    Needs references: 'flat' only means something relative to the sound you want.
+
+    The verdict comes from a weighted average, but it never says 'good depth' while one of
+    the measurements behind it sits below every reference band on the chart: one flat part
+    is still a flat part."""
     zs: dict[str, float] = {}
+    below: list[str] = []
+    above: list[str] = []
     for part in DEPTH_PARTS:
         feat, _, band = part.partition("|")
         env, v = envs.get((feat, band)), values.get((feat, band))
-        if env is not None and v is not None:
+        if env is not None and v is not None and not uninformative(env):
             zs[part] = robust_z(v, env)
+            if v < env.p10:
+                below.append(part)
+            elif v > env.p90:
+                above.append(part)
     if not zs:
         return None
     index = sum(DEPTH_PARTS[p] * z for p, z in zs.items()) / sum(DEPTH_PARTS[p] for p in zs)
     a, b, c, d = DEPTH_CUTS
     label = FLAT if index < a else A_BIT_FLAT if index < b else GOOD_DEPTH if index <= c else LIVELY if index <= d else VERY_LIVELY
-    low = [p for p, z in sorted(zs.items(), key=lambda kv: kv[1]) if z <= -1.0]
+    if below and label in (GOOD_DEPTH, LIVELY, VERY_LIVELY):
+        label = A_BIT_FLAT
+        index = min(max(index, a + 0.05), b - 0.05)   # keep the gauge marker inside the zone it names
+    low = sorted(below, key=lambda p: zs[p])
     drivers = [DEPTH_NOTES[p] for p in low][:3]
+    drivers += [DEPTH_MORE[p] for p in above if label not in (LIVELY, VERY_LIVELY)][:max(0, 3 - len(drivers))]
     moves = [MOVES[(p.split("|")[0], "low")] if p.split("|")[0] in ("width_motion", "spectral_motion")
              else MOVES[("stem_width", "low")].format(the="the synths, guitars and pads", The="The synths") if p.startswith("stem_width")
              else "Automate bigger loudness moves between sections." for p in low][:3]
     headline = {
         FLAT: "this mix sounds flat next to your references: little changes over time and little is happening across the stereo field.",
-        A_BIT_FLAT: "a little flatter than your references.",
+        A_BIT_FLAT: ("a little flatter than your references." if not above else
+                     "parts of it are flatter than your references, even though other parts move more."),
         GOOD_DEPTH: "about as much movement and width as your references.",
         LIVELY: "more movement and width than your references.",
         VERY_LIVELY: "much more movement and width than your references.",
@@ -146,7 +185,7 @@ def summarize_depth(values: dict, envs: dict) -> Depth | None:
         GOOD_DEPTH: "Nothing to change here.", LIVELY: "Nothing to fix; check it still holds together in mono.",
         VERY_LIVELY: "Check it holds together in mono and on a phone speaker.",
     }.get(label, "")
-    return Depth(label, min(max((index + 3.0) / 6.0, 0.0), 1.0), headline, drivers, advice)
+    return Depth(label, min(max((index + 3.0) / 6.0, 0.0), 1.0), headline, drivers, advice, low)
 
 
 # ------------------------------------------------------------------ report

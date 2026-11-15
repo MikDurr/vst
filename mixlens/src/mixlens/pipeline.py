@@ -323,27 +323,46 @@ def arrangement_for(repo: Repo, version_id: int, range_key: str, instrumental: b
 def mix_plan_for(repo: Repo, cfg: Config, song: str, version: str, version_id: int, range_key: str, instrumental: bool = False,
                  target_ref: int | None = None) -> dict:
     """Everything the assistant says about one version: plan, arrangement report, and
-    what changed since the version before it."""
-    from mixlens.compare.plan import build_plan, progress_since, titles
+    what changed since the version before it. The plan gathers every tab's findings:
+    safety, arrangement, balance, the vocal chain, tone, depth and dynamics."""
+    from mixlens.compare.plan import plan_titles, progress_since
 
+    out = _plan_one(repo, cfg, song, version_id, range_key, instrumental, target_ref)
+    out["progress"] = None
+    versions = repo.get_versions_for_song(song)
+    earlier = versions[versions["version_id"] < version_id]
+    if not earlier.empty:
+        prev = earlier.iloc[-1]
+        before = _plan_one(repo, cfg, song, int(prev["version_id"]), range_key, instrumental, target_ref)
+        out["progress"] = progress_since(str(prev["version"]), plan_titles(before["plan"]), plan_titles(out["plan"]))
+    return out
+
+
+def _plan_one(repo: Repo, cfg: Config, song: str, version_id: int, range_key: str, instrumental: bool,
+              target_ref: int | None) -> dict:
+    from mixlens.compare.balance import build_balance
     from mixlens.compare.consistency import looks_unmastered
+    from mixlens.compare.plan import build_plan, depth_item, vocal_items
 
     recs, results, has_range = recommendations_for(repo, cfg, version_id, range_key)
     report = arrangement_for(repo, version_id, range_key, instrumental, target_ref)
     feats = repo.get_features(entity="version", entity_id=version_id)
     values = {(r["feature"], r["band"]): float(r["value"]) for _i, r in feats.iterrows()}
     unmastered = looks_unmastered(values)
-    plan = build_plan(recs, report, has_range, unmastered=unmastered)
-    progress = None
-    versions = repo.get_versions_for_song(song)
-    earlier = versions[versions["version_id"] < version_id]
-    if not earlier.empty:
-        prev = earlier.iloc[-1]
-        prev_recs, _r, _h = recommendations_for(repo, cfg, int(prev["version_id"]), range_key)
-        prev_report = arrangement_for(repo, int(prev["version_id"]), range_key, instrumental, target_ref)
-        progress = progress_since(str(prev["version"]), titles(prev_recs, prev_report.suggestions), titles(recs, report.suggestions))
-    return {"recs": recs, "results": results, "has_range": has_range, "report": report, "plan": plan, "progress": progress,
-            "unmastered": unmastered}
+    envelopes = repo.get_envelopes(range_key)
+    extra, covered = [], set()
+    if min((e.n for e in envelopes.values()), default=0) >= MIN_REFERENCES:
+        balance = build_balance(values, envelopes)
+        card, what = depth_item(balance.depth if balance else None)
+        if card:
+            extra.append(card)
+            covered |= what
+    if not instrumental:
+        cards, what = vocal_items(vocal_chain_for(repo, version_id, song))
+        extra += cards
+        covered |= what
+    plan = build_plan(recs, report, has_range, unmastered=unmastered, extra=extra, covered=covered)
+    return {"recs": recs, "results": results, "has_range": has_range, "report": report, "plan": plan, "unmastered": unmastered}
 
 
 # ---------------------------------------------------------------- vocal chain

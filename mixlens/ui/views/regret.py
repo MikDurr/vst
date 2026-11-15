@@ -67,7 +67,7 @@ def render(repo, cfg) -> None:
         result = compare_groups(features_df, labels_df)
     except ValueError:
         theme.callout(f"<b>Not enough labels yet.</b> This needs at least 5 mixes you're still happy with and 5 you wish you'd redone. "
-                      f"So far: {n_up} still happy, {n_re} regretted. Label versions here or on Compare as you revisit them.")
+                      f"So far: {n_up} still happy, {n_re} regretted. Label versions here or on a song's page as you revisit them.")
         return
 
     if result.empty:

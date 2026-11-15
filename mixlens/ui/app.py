@@ -40,12 +40,16 @@ def main() -> None:
     widgets.keep_state()
     repo = get_repo()
     cfg = get_config()
-    pages = ["Analyze", "Compare", "Consistency", "History", "References"]
+    pages = ["Library", "Analyze", "Song", "Consistency", "References"]
     if not repo.get_labels().empty or st.session_state.get("page") == "Regret":
-        pages.append("Regret")  # appears once you've labeled a version (on Compare)
+        pages.append("Regret")  # appears once you've labeled a version (on a song's page)
     # Other pages request navigation via nav_target; it has to be applied
     # before the radio is created, since a widget's state can't change after.
+    old = {"Compare": "Song", "History": "Song"}   # pages that were folded into a song's page
+    if st.session_state.get("page") not in pages:
+        st.session_state["page"] = old.get(st.session_state.get("page"), "Library")
     target = st.session_state.pop("nav_target", None)
+    target = old.get(target, target)
     if target in pages:
         st.session_state["page"] = target
     n_mixes = len(repo.get_all_versions())
@@ -57,11 +61,15 @@ def main() -> None:
     st.session_state["_last_page"] = page
     theme.scroll_to_top(changed)
 
-    if page == "Analyze":
+    if page == "Library":
+        from views import library
+
+        library.render(repo, cfg, PROJECT_ROOT)
+    elif page == "Analyze":
         from views import analyze
 
         analyze.render(repo, cfg, PROJECT_ROOT)
-    elif page == "Compare":
+    elif page == "Song":
         from views import compare
 
         compare.render(repo, cfg, PROJECT_ROOT)
@@ -69,10 +77,6 @@ def main() -> None:
         from views import consistency
 
         consistency.render(repo, cfg, PROJECT_ROOT)
-    elif page == "History":
-        from views import history
-
-        history.render(repo, cfg)
     elif page == "References":
         from views import references
 

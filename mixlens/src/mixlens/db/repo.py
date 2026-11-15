@@ -382,6 +382,12 @@ class Repo:
     def get_all_versions(self) -> pd.DataFrame:
         return self._read_sql("SELECT * FROM versions")
 
+    def data_revision(self) -> tuple:
+        """Changes whenever anything is measured, re-analyzed or deleted: a cheap key for
+        caching summaries built from the features."""
+        df = self._read_sql("SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m FROM features")
+        return int(df.iloc[0]["n"]), int(df.iloc[0]["m"])
+
     # -- deleting -----------------------------------------------------------
 
     def refs_missing_feature(self, style: str, feature: str) -> set[str]:

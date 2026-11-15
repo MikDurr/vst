@@ -1,4 +1,4 @@
-"""Compare page: what to do next first, then the numbers behind it."""
+"""A song's page: what to do next first, then the numbers behind it, and how it changed across versions."""
 from __future__ import annotations
 
 import pandas as pd
@@ -12,25 +12,28 @@ from mixlens.compare.plan import write_brief
 from mixlens.pipeline import mix_plan_for, reference_range_key
 from mixlens.compare.balance import build_balance
 from plots import ltas_vs_envelope_figure, space_sheen_scatter
-from views import compare_parts, vocal_chain
+from views import compare_parts, history, vocal_chain
 from views.analyze import _start_analysis
 
 VOCALS, INSTRUMENTALS = "Songs with vocals", "Instrumentals"
 
 
 def render(repo, cfg, project_root) -> None:
-    theme.page_header("Compare", "See how a mix sits against your references, and what to do about it.")
-
     versions_df = repo.get_all_versions()
     if versions_df.empty:
-        theme.callout("<b>Nothing to compare yet.</b> Analyze a mix on the Analyze page and the results land here.")
+        theme.page_header("Song", "Everything about one song: what to do next, the numbers behind it, and how it's changed.")
+        theme.callout("<b>No songs yet.</b> Add a mix on the Analyze page and it shows up here.")
         return
 
     songs = sorted(versions_df["song_id"].unique())
     widgets.follow_current_song("cmp_song", songs)
     if st.session_state.get("cmp_song") not in songs:
         st.session_state["cmp_song"] = songs[0]
-    c1, c2 = st.columns(2)
+    picked = st.session_state["cmp_song"]
+    picked_versions = versions_df[versions_df["song_id"] == picked]
+    n_v = len(picked_versions)
+    theme.page_header(picked, f"{n_v} version{'s' if n_v != 1 else ''}. What to do next, the numbers behind it, and how it's changed.")
+    c1, c2, c3 = st.columns([2, 2, 1.2], vertical_alignment="bottom")
     song = c1.selectbox("Song", songs, key="cmp_song")
     widgets.set_current_song(song)
     song_versions = versions_df[versions_df["song_id"] == song]
@@ -39,6 +42,9 @@ def render(repo, cfg, project_root) -> None:
         st.session_state["cmp_version"] = version_opts[-1]
     version = c2.selectbox("Version", version_opts, key="cmp_version")
     version_id = int(song_versions[song_versions["version"] == version].iloc[0]["version_id"])
+    if c3.button("All songs", key="goto_library", use_container_width=True):
+        st.session_state["nav_target"] = "Library"
+        st.rerun()
 
     info = repo.get_song(song) or {}
     style, instrumental = info.get("style") or "", bool(info.get("instrumental"))
@@ -78,8 +84,8 @@ def render(repo, cfg, project_root) -> None:
     report = build_balance(values, envelopes)
     n_refs = min((e.n for e in envelopes.values()), default=0)
 
-    tab_overview, tab_arr, tab_vocal, tab_inst, tab_depth, tab_tone, tab_numbers = st.tabs(
-        ["Overview", "Arrangement", "Vocal chain", "Instruments", "Space & depth", "Tone", "All numbers"]
+    tab_overview, tab_arr, tab_vocal, tab_inst, tab_depth, tab_tone, tab_history, tab_numbers = st.tabs(
+        ["Overview", "Arrangement", "Vocal chain", "Instruments", "Space & depth", "Tone", "History", "All numbers"]
     )
 
     # ---- Overview: the verdicts and what to do ----
@@ -157,6 +163,10 @@ def render(repo, cfg, project_root) -> None:
             )
             env_df = pd.DataFrame([e.__dict__ for e in envelopes.values()])
             st.plotly_chart(ltas_vs_envelope_figure(features_df, env_df), use_container_width=True)
+
+    # ---- History: every version of this song ----
+    with tab_history:
+        history.render_tab(repo, song, song_versions, instrumental)
 
     # ---- All numbers ----
     with tab_numbers:
