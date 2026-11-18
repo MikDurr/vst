@@ -135,6 +135,9 @@ GLOSSARY: dict[str, tuple[str, str, str, str]] = {
                        "Words lose clarity in mono.", "Clearer in mono."),
     "true_peak": ("True peak", "Highest inter-sample peak in dBTP. Above 0 will clip after conversion.",
                   "Comfortable headroom.", "At or over full scale: risk of clipping on playback/encoding."),
+    "ceiling_share": ("Peaks on the ceiling", "Share of loud moments whose peak sits within 0.5 dB of the loudest "
+                      "(info only: tells a limited master from an unmastered mix).",
+                      "Peaks vary freely: no limiter holding them.", "Peaks keep hitting one ceiling: a limiter is on it."),
     "flat_top_ratio": ("Clipping grit", "Share of flat-topped peaks below full scale (info only: your intentional distortion).",
                        "Little clipping.", "A lot of clip distortion."),
 }
@@ -239,7 +242,7 @@ UNITS: dict[str, str] = {
     "layer_presence": "%", "layer_level": "dB", "layer_width": "dB", "hat_rate": "hits/s", "perc_rate": "hits/s", "arr_first_lift": "s", "arr_tempo": "BPM", "arr_drops": "times", "harm_density": "notes",
     "harm_register": "dB", "arr_lift_share": "%", "arr_layers": "elements", "arr_events": "per min",
 }
-PERCENT = {"low_end_overlap", "masking", "csi", "csi_p10", "csi_phone", "csi_mono", "csi_wash_drop_true", "csi_phone_delta", "csi_mono_delta", "flat_top_ratio"}
+PERCENT = {"low_end_overlap", "masking", "csi", "csi_p10", "csi_phone", "csi_mono", "csi_wash_drop_true", "csi_phone_delta", "csi_mono_delta", "flat_top_ratio", "ceiling_share"}
 
 
 def format_value(feature: str, value: float) -> str:

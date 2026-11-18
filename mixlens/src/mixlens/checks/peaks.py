@@ -147,6 +147,24 @@ def flat_top_ratio(audio: np.ndarray, cfg: Config) -> float:
     return total_flat / total if total else 0.0
 
 
+def ceiling_share(audio: np.ndarray, oversample: int = 4, window_s: float = 0.1, sr: int = 44100) -> float:
+    """Share of loud 100 ms windows whose true peak sits within 0.5 dB of the loudest one.
+
+    A limiter holds peaks at its ceiling, so in a mastered bounce many moments touch it (5-97% in
+    practice), while an unmastered mix has one loudest hit and little near it (well under 1%).
+    Lossy files blur this (decoder overshoot), so it's only trusted to say "this is limited"."""
+    _dbtp, up = true_peak_dbtp(audio, oversample=oversample)
+    env = np.abs(up).max(axis=0) if up.ndim > 1 else np.abs(up)
+    win = max(1, int(sr * oversample * window_s))
+    n = len(env) // win
+    if n == 0:
+        return 0.0
+    peaks = 20.0 * np.log10(np.maximum(env[: n * win].reshape(n, win).max(axis=1), EPS))
+    top = float(peaks.max())
+    loud = peaks > top - 20.0   # leave out silence and fades
+    return float((peaks[loud] > top - 0.5).mean()) if loud.any() else 0.0
+
+
 def run_peak_checks(mix: np.ndarray, sr: int, cfg: Config, bpm: float, extra_stems: dict[str, np.ndarray] | None = None) -> list[CheckResult]:
     """Run all peak safety checks on the mix (and optionally other stems for headroom)."""
     results: list[CheckResult] = []

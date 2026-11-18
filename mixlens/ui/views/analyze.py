@@ -96,7 +96,7 @@ reverb while the dry vocal is silent. Bypass Stereo Out plug-ins and bounce.
 
 **Check before uploading**
 - `vox_dry` has no reverb tails. `vox_wet` has no dry words. `inst` has no vocal.
-- All four files are the same length.
+- All four are bounced from the very start of the song, not from where their clips start. A different end point is fine: MixLens pads or trims it.
 - If a reverb or delay is shared between the vocal and other instruments, split it into a vocal-only return first, otherwise
   the instruments' reverb ends up in the wrong stem.
 """

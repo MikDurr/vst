@@ -76,3 +76,27 @@ def test_vocal_chain_numbers_never_show_as_raw_cards_and_eq_bands_merge():
     assert not any("vc_" in t or "tune" in t.lower() for t in titles)
     assert "Tonal balance (50 Hz to 79 Hz) is much lower than your references" in titles
     assert sum("Tonal balance" in t for t in titles) == 2                # the 126 Hz band is its own run
+
+
+def test_a_quiet_dynamic_master_isnt_called_unmastered():
+    import numpy as np
+    from mixlens.checks.peaks import ceiling_share
+    from mixlens.compare.consistency import looks_unmastered
+
+    sr, rng = 44100, np.random.default_rng(0)
+    t = np.arange(sr * 20) / sr
+    # a mix: noisy body with a few hits of varying size, nothing holding the peaks
+    raw = 0.05 * rng.standard_normal(len(t))
+    for k, at in enumerate(range(1, 19, 2)):
+        raw[at * sr: at * sr + 200] += 0.3 + 0.07 * k
+    # the same, limited: everything over the ceiling is held at it
+    ceiling = 0.1
+    limited = np.clip(raw * 4, -ceiling, ceiling) * 8.9   # about -1 dBFS
+    mix, master = np.stack([raw, raw]), np.stack([limited, limited])
+    assert ceiling_share(mix, sr=sr) < 0.02 < ceiling_share(master, sr=sr)
+
+    quiet = {("lufs_i", ""): -13.1, ("plr", ""): 12.1}
+    assert looks_unmastered(quiet)                                        # not measured yet: as before
+    assert not looks_unmastered({**quiet, ("ceiling_share", ""): 0.146})  # Currents v3: peaks on a -1 dBTP ceiling
+    assert looks_unmastered({**quiet, ("ceiling_share", ""): 0.003})      # a raw bounce
+    assert not looks_unmastered({("lufs_i", ""): -9.0, ("plr", ""): 8.0, ("ceiling_share", ""): 0.0})

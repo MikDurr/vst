@@ -2,7 +2,8 @@
 
 - the latest version of each song is re-analyzed if it predates an analysis the app now has,
 - references that a song uses but that aren't measured (or are out of date) get measured,
-- vocal chains get filled in for songs and references that lack them (seconds each).
+- vocal chains get filled in for songs and references that lack them (seconds each),
+- versions get the limiter-ceiling reading that tells a master from an unmastered mix.
 
 All of it runs in the background lanes (your own mixes first), with the usual banner.
 """
@@ -14,8 +15,8 @@ import streamlit as st
 
 import jobs
 from mixlens.io.sidecar import load_references_yaml
-from mixlens.pipeline import (ACCOMPANIMENT_TAG, add_vocal_chain_to_reference, add_vocal_chain_to_version, analyze_reference,
-                              analyze_version)
+from mixlens.pipeline import (ACCOMPANIMENT_TAG, CEILING_FEATURE, add_ceiling_share_to_version, add_vocal_chain_to_reference,
+                              add_vocal_chain_to_version, analyze_reference, analyze_version)
 
 CURRENT_FEATURE = "layer_presence"   # the newest whole-analysis measurement: missing means out of date
 VOCAL_FEATURE = "vc_ltas"
@@ -83,6 +84,31 @@ def run(repo, cfg, project_root: Path) -> None:
 
     if not jobs.is_running("vocalchain"):
         _fill_vocal_chains(repo, cfg, project_root, cache, skip={s for s, _v in stale})
+    if not jobs.is_running("ceiling"):
+        _fill_ceiling(repo, cfg, project_root, skip={s for s, _v in stale})
+
+
+def _fill_ceiling(repo, cfg, project_root: Path, skip: set[str]) -> None:
+    """The limiter-ceiling reading for versions analyzed before it existed, so a mastered
+    mix stops reading as unmastered without a full re-analysis."""
+    versions = repo.get_all_versions()
+    todo = [(r["song_id"], str(r["version"])) for _i, r in versions.iterrows()
+            if r["song_id"] not in skip and (project_root / "mixes" / r["song_id"]).exists()
+            and not _has(repo, "version", int(r["version_id"]), CEILING_FEATURE)]
+    if not todo:
+        return
+
+    def fill(report) -> str:
+        done = 0
+        for i, (song, version) in enumerate(todo, 1):
+            report(f"{i} of {len(todo)}: {song} {version}")
+            try:
+                done += add_ceiling_share_to_version(project_root / "mixes" / song, version, cfg, repo)
+            except Exception:  # noqa: BLE001 -- a missing file just leaves that one unmeasured
+                pass
+        return f"Checked {done} mix{'es' if done != 1 else ''} for mastering."
+
+    jobs.submit("ceiling", f"Checking which mixes are mastered ({len(todo)})", fill, done_label="Mastering check is done")
 
 
 def _fill_vocal_chains(repo, cfg, project_root: Path, cache: Path, skip: set[str]) -> None:

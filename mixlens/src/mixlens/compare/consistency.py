@@ -22,6 +22,7 @@ VARIED, ALIKE = "varied", "alike"
 
 # A mix this quiet with this much headroom hasn't been through a limiter yet.
 UNMASTERED_LUFS, UNMASTERED_PLR = -12.0, 12.0
+LIMITED_SHARE = 0.02   # peaks on a ceiling this often means a limiter is on it (raw mixes sit under 1%)
 MASTER_ASPECTS = {"loudness", "squash"}
 
 LIFT_ELEMENTS = ("bass", "guitar", "hats", "kick", "other", "perc", "piano", "vocals")
@@ -123,8 +124,13 @@ def _vector(values: dict, extra: dict, aspect: Aspect) -> np.ndarray:
 
 
 def looks_unmastered(values: dict) -> bool:
+    """Quiet with lots of headroom, and no sign of a limiter. A dynamic master (say -13 LUFS with a
+    -1 dBTP ceiling) is quiet with headroom too, but its peaks keep landing on the ceiling."""
     lufs, plr = values.get(("lufs_i", "")), values.get(("plr", ""))
-    return lufs is not None and plr is not None and lufs < UNMASTERED_LUFS and plr > UNMASTERED_PLR
+    if lufs is None or plr is None or lufs >= UNMASTERED_LUFS or plr <= UNMASTERED_PLR:
+        return False
+    share = values.get(("ceiling_share", ""))
+    return share is None or share < LIMITED_SHARE
 
 
 # ---------------------------------------------------------------- the bank's scale

@@ -83,7 +83,7 @@ def load_stem_set(
         a, sr = load_wav(p, target_sr=target_sr)
         audio[stem_name] = a
         sr_used = sr
-    check_alignment(audio, tolerance_samples=int(0.01 * sr_used))
+    audio = check_alignment(audio, tolerance_samples=int(0.01 * sr_used), sr=sr_used)
     return StemSet(
         song=song,
         version=version,

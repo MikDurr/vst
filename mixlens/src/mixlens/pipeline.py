@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from mixlens.checks.peaks import flat_top_ratio, run_peak_checks
+from mixlens.checks.peaks import ceiling_share, flat_top_ratio, run_peak_checks
 from mixlens.compare.deviation import DeviationResult, evaluate, match_hints
 from mixlens.config import Config
 from mixlens.db.repo import ACCOMPANIMENT_TAG, INSTRUMENTAL_SUFFIX, Repo, song_range_key
@@ -21,6 +21,8 @@ from mixlens.io.separate import guitar_piano_array, separate4_array
 from mixlens.io.sidecar import RefEntry, SongInfo, load_song_yaml
 from mixlens.io.stems import StemSet, find_stem_set, load_stem_set
 from mixlens.types import FeatureRow
+
+CEILING_FEATURE = "ceiling_share"   # how often peaks sit on a limiter ceiling: says a mix is mastered
 
 DEMUCS_CACHE_DIRNAME = ".demucs_cache"
 MIN_REFERENCES = 3  # fewer than this and a reference 'range' is nearly a single point
@@ -174,7 +176,7 @@ def analyze_version(
     flat_top = flat_top_ratio(stems.mix, cfg)
     if not song.instrumental:
         feature_rows += extract_section_dynamics(stems.mix, stems.sr, cfg, song.sections)
-    feature_rows = feature_rows + [FeatureRow(feature="flat_top_ratio", value=flat_top)]
+    feature_rows = feature_rows + [FeatureRow(feature="flat_top_ratio", value=flat_top), _ceiling_row(stems.mix, stems.sr, cfg)]
 
     repo.insert_features("version", version_id, feature_rows)
     repo.set_timeline("version", version_id, _named_sections(layers.timeline, song))
@@ -380,6 +382,23 @@ def add_vocal_chain_to_reference(ref: RefEntry, references_dir: str | Path, cfg:
     tag = f"ref__{Path(ref.path).stem}__{audio_hash(audio_path)[:8]}"
     split = _demucs_stems(mix, sr, Path(cache_root) / DEMUCS_CACHE_DIRNAME, tag)
     repo.insert_features("ref", int(row.iloc[0]["ref_id"]), extract_vocal_chain(split["vocals"], sr, cfg))
+    return True
+
+
+def _ceiling_row(mix: np.ndarray, sr: int, cfg: Config) -> FeatureRow:
+    return FeatureRow(feature=CEILING_FEATURE, value=ceiling_share(mix, oversample=cfg.get("peaks.oversample_factor", 4), sr=sr))
+
+
+def add_ceiling_share_to_version(mix_dir: str | Path, version: str, cfg: Config, repo: Repo) -> bool:
+    """Measure how often an already-analyzed version's peaks sit on a limiter ceiling (a second or two)."""
+    mix_dir = Path(mix_dir)
+    song = load_song_yaml(mix_dir)
+    versions = repo.get_versions_for_song(song.song)
+    row = versions[versions["version"] == version]
+    if row.empty:
+        return False
+    mix, sr = load_wav(find_stem_set(mix_dir, version, required=("mix",))["mix"], target_sr=cfg.sample_rate)
+    repo.insert_features("version", int(row.iloc[0]["version_id"]), [_ceiling_row(mix, sr, cfg)])
     return True
 
 

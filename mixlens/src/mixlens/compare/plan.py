@@ -34,7 +34,7 @@ _FEATURE_STAGE = {
     TONE: {"ltas", "air_ratio", "presence_ratio", "hf_density", "hf_flatness", "stem_centroid", "vox_harsh", "vox_sib", "vox_air_ratio"},
     SPACE: {"side_mid", "corr", "side_mid_air", "stem_width", "width_motion", "vox_tail_level", "vox_tail_decay", "vox_tail_bright", "inst_decay",
             "space_contrast", "vox_attack", "wet_dry_true", "csi_wash_drop_true", "duck_depth_true", "predelay_true", "wet_bright_true"},
-    MASTER: {"lufs_i", "lra", "plr", "crest", "st_crest", "transient_ratio", "band_crest", "pump_depth", "vox_crest", "vox_floor_true", "flat_top_ratio"},
+    MASTER: {"lufs_i", "lra", "plr", "crest", "st_crest", "transient_ratio", "band_crest", "pump_depth", "vox_crest", "vox_floor_true", "flat_top_ratio", "ceiling_share"},
     ARRANGEMENT: {"spectral_motion"},
 }
 STAGE_OF = {f: stage for stage, feats in _FEATURE_STAGE.items() for f in feats}
