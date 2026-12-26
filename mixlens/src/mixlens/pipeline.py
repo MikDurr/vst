@@ -9,6 +9,7 @@ import numpy as np
 
 from mixlens.checks.peaks import ceiling_share, flat_top_ratio, run_peak_checks
 from mixlens.compare.deviation import DeviationResult, evaluate, match_hints
+from mixlens.compare.envelope import MIN_REFERENCES, reference_count
 from mixlens.config import Config
 from mixlens.db.repo import ACCOMPANIMENT_TAG, INSTRUMENTAL_SUFFIX, Repo, song_range_key
 from mixlens.features.microdynamics import extract_section_dynamics
@@ -25,7 +26,6 @@ from mixlens.types import FeatureRow
 CEILING_FEATURE = "ceiling_share"   # how often peaks sit on a limiter ceiling: says a mix is mastered
 
 DEMUCS_CACHE_DIRNAME = ".demucs_cache"
-MIN_REFERENCES = 3  # fewer than this and a reference 'range' is nearly a single point
 
 # Reference tracks usually have vocals. To compare an instrumental against them
 # fairly, each reference also gets a derived row measured on its Demucs
@@ -216,7 +216,7 @@ def analyze_reference(ref: RefEntry, references_dir: str | Path, cfg: Config, re
     full_layers: LayerAnalysis = extract_layers(mix, split, sr, cfg, extra=extra)
     rows += full_layers.rows
     rows += extract_vocal_chain(split["vocals"], sr, cfg)
-    repo.insert_features("ref", ref_id, rows)
+    repo.replace_features("ref", ref_id, rows)
     repo.set_timeline("ref", ref_id, full_layers.timeline)
 
     # The same measurements on the vocals-removed accompaniment (drums, bass and
@@ -227,7 +227,7 @@ def analyze_reference(ref: RefEntry, references_dir: str | Path, cfg: Config, re
     )
     acc_mix = sum(accompaniment.values())
     acc_layers = extract_layers(acc_mix, accompaniment, sr, cfg, extra=extra)
-    repo.insert_features(
+    repo.replace_features(
         "ref", acc_id,
         extract_whole_mix(inst, sr, cfg) + extract_mix_balance(acc_mix, accompaniment, sr, cfg) + acc_layers.rows,
     )
@@ -298,7 +298,7 @@ def recommendations_for(repo: Repo, cfg: Config, version_id: int, range_key: str
     scalars = {f: v for (f, b), v in values.items() if b == ""}
     hints = match_hints(results, list(rules.values()), extra_values=scalars)
     recs = recommend(repo.get_checks(version_id), values, results, hints, rules, bool(envelopes))
-    n_refs = min((e.n for e in envelopes.values()), default=0)
+    n_refs = reference_count(envelopes)
     if envelopes and n_refs < MIN_REFERENCES:
         from mixlens.compare.recommend import NOTE, Recommendation
 
@@ -353,7 +353,7 @@ def _plan_one(repo: Repo, cfg: Config, song: str, version_id: int, range_key: st
     unmastered = looks_unmastered(values)
     envelopes = repo.get_envelopes(range_key)
     extra, covered = [], set()
-    if min((e.n for e in envelopes.values()), default=0) >= MIN_REFERENCES:
+    if reference_count(envelopes) >= MIN_REFERENCES:
         balance = build_balance(values, envelopes)
         card, what = depth_item(balance.depth if balance else None)
         if card:
@@ -363,7 +363,8 @@ def _plan_one(repo: Repo, cfg: Config, song: str, version_id: int, range_key: st
         cards, what = vocal_items(vocal_chain_for(repo, version_id, song))
         extra += cards
         covered |= what
-    plan = build_plan(recs, report, has_range, unmastered=unmastered, extra=extra, covered=covered)
+    plan = build_plan(recs, report, has_range, unmastered=unmastered, extra=extra, covered=covered,
+                      ignored=set(repo.ignored_suggestions(song)))
     return {"recs": recs, "results": results, "has_range": has_range, "report": report, "plan": plan, "unmastered": unmastered}
 
 

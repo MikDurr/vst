@@ -56,8 +56,12 @@ def follow_current_song(key: str, options) -> None:
         st.session_state[key] = cur
 
 
-def set_current_song(song: str) -> None:
+def set_current_song(song: str, key: str | None = None) -> None:
+    """Share the song. `key` is the picker it was chosen in: that picker has already followed it, or
+    the next pick there would look like a change made elsewhere and be undone."""
     st.session_state[CURRENT] = song
+    if key:
+        st.session_state[f"_followed_{key}"] = song
 
 
 # ---- styles ----------------------------------------------------------------
@@ -131,6 +135,12 @@ def _clear_cache(cache_key: str) -> None:
     st.session_state.pop(cache_key, None)
 
 
+def reset_source(key: str) -> None:
+    """Empty a `file_source` once its files are used, so they aren't offered again."""
+    _clear_cache(f"_{key}_cache")
+    st.session_state[f"_{key}_rev"] = st.session_state.get(f"_{key}_rev", 0) + 1  # a new key is a new, empty uploader
+
+
 def file_source(key: str, accept_multiple: bool = True, label: str = "Files") -> dict[str, Callable[[], bytes]]:
     """Files from an upload or from a folder on this Mac, as {name: loader}.
 
@@ -154,7 +164,7 @@ def file_source(key: str, accept_multiple: bool = True, label: str = "Files") ->
 
     cache_key = f"_{key}_cache"
     files = st.file_uploader(
-        label, type=AUDIO_TYPES, accept_multiple_files=accept_multiple, key=f"{key}_files",
+        label, type=AUDIO_TYPES, accept_multiple_files=accept_multiple, key=f"{key}_files_{st.session_state.get(f'_{key}_rev', 0)}",
     )
     uploaded = files if isinstance(files, list) else ([files] if files else [])
     if uploaded:

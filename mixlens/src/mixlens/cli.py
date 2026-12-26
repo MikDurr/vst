@@ -1,4 +1,4 @@
-"""Typer entry point: `mixlens ref|check|analyze|report|diff|label|regret|ui`."""
+"""Typer entry point: `mixlens ref|check|analyze|report|diff|label|regret|stuck|ui`."""
 from __future__ import annotations
 
 import os
@@ -335,6 +335,41 @@ def regret():
             f"{row['delta']:+.2f}", row["direction"],
         )
     console.print(table)
+
+
+@app.command()
+def stuck(
+    folder: str = typer.Argument(..., help="Folder of instrument-group bounces (kick, drums, bass, synths, ... plus dry and full)"),
+    bars: str = typer.Option(None, "--bars", help="Only report these bars, e.g. 61-76"),
+    version: str = typer.Option(None, "--version", help="Which version, when the folder holds several"),
+    bpm: float = typer.Option(None, "--bpm", help="Tempo, when song.yaml doesn't have it"),
+    details: bool = typer.Option(False, "--details", help="Show the raw numbers behind each finding"),
+):
+    """Stuck on a mix? Is it one part or everything piling up, and what's the smallest fix (stem-mode-spec.md)."""
+    from mixlens.stems.report import read_settings, render_text, run
+
+    rng = None
+    if bars:
+        a, _dash, b = bars.partition("-")
+        if not a.strip().isdigit() or (b and not b.strip().isdigit()):
+            console.print(f"[red]--bars should look like 61-76, not {bars}[/red]")
+            raise typer.Exit(1)
+        rng = (int(a), int(b or a))
+    cfg = load_config(_config_path_option())
+    settings = read_settings(Path(folder))
+    envelopes = None
+    if settings.song and _db_path().exists():   # the song's reference range, if it has been measured
+        from mixlens.compare.envelope import MIN_REFERENCES, reference_count
+        from mixlens.pipeline import reference_range_key
+        env = Repo(_db_path()).get_envelopes(reference_range_key("", settings.instrumental, song=settings.song))
+        if reference_count(env) >= MIN_REFERENCES:
+            envelopes = env
+    try:
+        rep = run(folder, cfg, version, rng, envelopes, bpm)
+    except (FileNotFoundError, ValueError) as e:
+        console.print(f"[red]{e}[/red]", highlight=False)
+        raise typer.Exit(1)
+    print(render_text(rep, details))
 
 
 @app.command()

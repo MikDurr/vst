@@ -18,7 +18,7 @@ from mixlens.compare.consistency import rank_bank
 from mixlens.compare.envelope import DIFFERENT, ODD, leave_one_out_audit
 from mixlens.compare.glossary import feature_name
 from mixlens.db.repo import song_range_key
-from mixlens.io.ingest import save_references
+from mixlens.io.ingest import find_in_bank, save_references
 from mixlens.io.sidecar import clean_tags, load_references_yaml, remove_reference, update_reference_meta
 from mixlens.pipeline import ACCOMPANIMENT_TAG, analyze_reference, build_style_envelopes
 
@@ -49,7 +49,7 @@ def render(repo, cfg, project_root) -> None:
     closeness = _closeness(repo, song) if song else {}
     _render_song_summary(repo, song, picked, status, closeness)
     _render_bank(repo, references_dir, entries, song, picked, status, closeness)
-    _auto_measure(repo, cfg, references_dir, entries, status)
+    _auto_measure(repo, cfg, references_dir, entries, song, status)
     _render_measure(repo, cfg, references_dir, entries, song, picked, status)
     if song:
         _render_set_checks(repo, cfg, song, entries, picked)
@@ -77,7 +77,7 @@ def _song_picker(repo, project_root: Path) -> str | None:
     choice = st.selectbox("Picking references for", options, key="ref_song",
                           help="Ticks in the bank below are this song's references. Switch songs to give each one its own set.")
     if choice != NO_SONG:
-        widgets.set_current_song(choice)
+        widgets.set_current_song(choice, "ref_song")
     return None if choice == NO_SONG else choice
 
 
@@ -92,7 +92,9 @@ def _closeness(repo, song: str) -> dict[str, float]:
     values = {(r["feature"], r["band"]): float(r["value"]) for _i, r in feats.iterrows()}
     refs = repo.list_refs()
     path_of = dict(zip(refs["ref_id"].astype(int), refs["path"]))
-    return {path_of[rid]: s for rid, s in rank_bank(values, repo.bank_features()).items() if rid in path_of}
+    # an instrumental is ranked against the references with their vocals removed, as it is when compared
+    bank = repo.bank_features(instrumental=bool((repo.get_song(song) or {}).get("instrumental")))
+    return {path_of[rid].replace(ACCOMPANIMENT_TAG, ""): s for rid, s in rank_bank(values, bank).items() if rid in path_of}
 
 
 def _set_picks(repo, song: str, paths, undo_label: str = "") -> None:
@@ -231,20 +233,23 @@ def _render_bank(repo, references_dir: Path, entries, song, picked, status, clos
         {"_path": p, "Title": p} for p in pending - {r["_path"] for r in rows}]
     if to_delete:
         n = len(to_delete)
-        users = _songs_using(repo, pending)
+        users = repo.songs_using(pending)
         warn = (f"{n} song{'s' if n != 1 else ''} marked for deletion: " + ", ".join(r["Title"] or r["_path"] for r in to_delete) +
                 f". Deleting removes {'it' if n == 1 else 'them'} from the bank, deletes the copied audio file and any measurements.")
         if users:
             warn += " Used by: " + ", ".join(users) + "."
         st.warning(warn)
         d1, d2, _ = st.columns([1.4, 1.4, 3])
-        if d1.button(f"Delete {n} song{'s' if n != 1 else ''}", key="bank_btn_delete"):
+        busy = jobs.is_running("references") or jobs.is_running("vocalchain")
+        if d1.button(f"Delete {n} song{'s' if n != 1 else ''}", key="bank_btn_delete", disabled=busy,
+                     help="Wait for the measuring to finish first." if busy else None):
             for path in pending:
                 remove_reference(references_dir, path)
                 repo.delete_ref(path)
             for style in {e.style for e in entries if e.path in pending}:
                 build_style_envelopes(repo, style)  # quick: no audio work, just re-summarises what's left
             st.session_state["_bank_delete"] = set()
+            st.session_state.pop("_bank_undo", None)   # its picks may include a song that's gone
             _bump()
             st.toast(f"Deleted {n}.")
             st.rerun()
@@ -252,11 +257,6 @@ def _render_bank(repo, references_dir: Path, entries, song, picked, status, clos
             st.session_state["_bank_delete"] = set()
             _bump()
             st.rerun()
-
-
-def _songs_using(repo, paths: set[str]) -> list[str]:
-    songs = repo.list_songs()["song_id"].tolist()
-    return [s for s in songs if paths & set(repo.get_song_refs(s))]
 
 
 def _apply_edits(key: str, rows: list[dict], repo, references_dir: Path, song, use_col) -> None:
@@ -282,6 +282,7 @@ def _apply_edits(key: str, rows: list[dict], repo, references_dir: Path, song, u
     if song and (picks_on or picks_off):
         current = repo.get_song_refs(song)
         repo.set_song_refs(song, sorted((set(current) | picks_on) - picks_off))
+        st.session_state.pop("_bank_undo", None)   # undoing the bulk change now would drop this tick too
         saved += 1
     _bump()  # redraw from what's saved, so the next edit starts clean
     if saved:
@@ -315,15 +316,20 @@ def _render_add(repo, cfg, references_dir: Path, entries, song, project_root: Pa
             st.caption("Tags are optional: they only help you find songs later. Measuring starts as soon as they're added.")
         if st.button(f"Add {len(sources) or ''} song{'s' if len(sources) != 1 else ''}", disabled=not sources,
                      type="primary", key="bank_btn_add"):
-            added = save_references(references_dir, tags, [(n, load()) for n, load in sources.items()])
-            if also and added:
-                current = repo.get_song_refs(song)
-                repo.set_song_refs(song, sorted(set(current) | {e.path for e in added}))
-            st.session_state.pop("_ref_src_cache", None)
+            files = [(n, load()) for n, load in sources.items()]
+            known = {p for p in (find_in_bank(references_dir, data) for _n, data in files) if p}
+            added = save_references(references_dir, tags, files)
+            if also:   # songs that were already in the bank get ticked too
+                repo.set_song_refs(song, sorted(set(repo.get_song_refs(song)) | known | {e.path for e in added}))
+                st.session_state.pop("_bank_undo", None)
+            widgets.reset_source("ref_src")
             _bump()
             if added:
                 _start_measuring(repo, cfg, references_dir, list(added), rerun=False)
-            st.toast(f"Added {len(added)} song(s). Measuring them in the background." if added else "Those songs are already in the bank.")
+            msg = f"Added {len(added)} song{'s' if len(added) != 1 else ''}. Measuring in the background. " if added else ""
+            if known:
+                msg += f"{len(known)} already in the bank" + (f", ticked for {song}." if also else ".")
+            st.toast(msg.strip())
             st.rerun()
 
 
@@ -356,14 +362,14 @@ def _render_measure(repo, cfg, references_dir: Path, entries, song, picked, stat
         _start_measuring(repo, cfg, references_dir, clicked)
 
 
-def _auto_measure(repo, cfg, references_dir: Path, entries, status) -> None:
+def _auto_measure(repo, cfg, references_dir: Path, entries, song, status) -> None:
     """References a song is using but that aren't measured yet hold its comparison back, so
     they're measured in the background without asking. Once per session per set, so a file
     that can't be read doesn't loop."""
     if jobs.is_running("references"):
         return
     used = set()
-    for s in repo.list_songs()["song_id"]:
+    for s in {*repo.list_songs()["song_id"], *([song] if song else [])}:   # the open song may not be analyzed yet
         used |= set(repo.get_song_refs(s))
     todo = [e for e in entries if e.path in used and status.get(e.path) != "measured"]
     sig = tuple(sorted(e.path for e in todo))
@@ -398,7 +404,7 @@ def _start_measuring(repo, cfg, references_dir: Path, targets: list, rerun: bool
 
 # ---------------------------------------------------------------- the song's set
 def _render_set_checks(repo, cfg, song: str, entries, picked) -> None:
-    key = song_range_key(song)
+    key = song_range_key(song, bool((repo.get_song(song) or {}).get("instrumental")))
     df = repo.get_features_for_style(key, entity="ref")
     if df.empty:
         return

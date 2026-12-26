@@ -8,6 +8,9 @@ import numpy as np
 import pandas as pd
 
 
+MIN_REFERENCES = 3  # fewer than this and a reference 'range' is nearly a single point
+
+
 @dataclass(frozen=True)
 class Envelope:
     style: str
@@ -34,6 +37,19 @@ def build_envelopes(features_df: pd.DataFrame) -> list[Envelope]:
             Envelope(style=style, feature=feature, band=band, med=med, p10=float(p10), p90=float(p90), iqr=float(p75 - p25), n=len(vals))
         )
     return envelopes
+
+
+def reference_count(envelopes: dict) -> int:
+    """How many references a range is built from. The most any measurement has: some only apply to some
+    songs (a guitar's width needs a guitar), and those mustn't make the whole set look too small."""
+    return max((e.n for e in envelopes.values()), default=0)
+
+
+def drop_thin(envelopes: dict) -> dict:
+    """Leave out measurements too few of the references have, when the set itself is big enough to trust."""
+    if reference_count(envelopes) < MIN_REFERENCES:
+        return envelopes
+    return {k: e for k, e in envelopes.items() if e.n >= MIN_REFERENCES}
 
 
 def envelopes_to_df(envelopes: list[Envelope]) -> pd.DataFrame:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import html
+import re
 
 import pandas as pd
 import streamlit as st
@@ -9,6 +10,7 @@ import streamlit as st
 import theme
 from mixlens.compare.balance import A_LITTLE, DEPTH_CUTS, RangeRow, describe, is_finding
 from mixlens.compare.glossary import format_value
+from mixlens.compare.plan import item_key
 from plots import arrangement_figure, range_figure, share_figure
 
 
@@ -127,15 +129,57 @@ def depth_tab(report, motion_rows: list[RangeRow], n_refs: int = 99) -> None:
         st.plotly_chart(range_figure(motion_rows, "Movement over the song", _fmt), use_container_width=True)
 
 
-def _item_card(item) -> None:
+def _item_card(item, ignore=None, slot: str = "") -> None:
     if hasattr(item, "confidence"):
         theme.suggestion_card(item)
     else:
         theme.rec_card(item)
+    if ignore:
+        _ignore_control(item, *ignore, slot)
 
 
-def plan_section(plan, progress, recs, report=None) -> None:
+def _ignore_control(item, repo, song: str, slot: str) -> None:
+    """A quiet "Ignore" under a card: for this song, or every song. It runs as a callback, so the
+    plan that draws next already leaves the card out."""
+    key = item_key(item)
+    with st.container(key=f"ignore_{slot}"):
+        with st.popover("Ignore", icon=":material/visibility_off:"):
+            st.caption("Leave this out of the plan and your notes from now on, even on new versions. "
+                       "You can bring it back from the list at the bottom of the plan.")
+            st.button(f"For {song}", key=f"ign_song_{slot}", use_container_width=True,
+                      on_click=_ignore, args=(repo, song, key, item.title, False))
+            st.button("For all my songs", key=f"ign_all_{slot}", use_container_width=True,
+                      on_click=_ignore, args=(repo, song, key, item.title, True))
+
+
+def _ignore(repo, song: str, key: str, title: str, all_songs: bool) -> None:
+    repo.ignore_suggestion(song, key, title, all_songs)
+    st.toast(f"Ignored{' for all your songs' if all_songs else ''}: {title}")
+
+
+def _unignore(repo, song: str, key: str, title: str) -> None:
+    repo.unignore_suggestion(song, key)
+    st.toast(f"Back in the plan: {title}")
+
+
+def ignored_section(repo, song: str) -> None:
+    ignored = repo.ignored_suggestions(song)
+    if not ignored:
+        return
+    n = len(ignored)
+    with st.expander(f"{n} suggestion{'s' if n != 1 else ''} you've ignored"):
+        st.caption("These stay out of the plan, your notes and the Library on every new version. "
+                   "Bringing back one you ignored for all your songs brings it back everywhere.")
+        for i, (key, info) in enumerate(sorted(ignored.items(), key=lambda kv: kv[1]["title"].lower())):
+            c1, c2 = st.columns([5, 1.3], vertical_alignment="center")
+            scope = "all your songs" if info["all_songs"] else "this song"
+            c1.markdown(f"{html.escape(info['title'])} <span class='muted'>· {scope}</span>", unsafe_allow_html=True)
+            c2.button("Bring back", key=f"unign_{i}", use_container_width=True, on_click=_unignore, args=(repo, song, key, info["title"]))
+
+
+def plan_section(plan, progress, recs, report=None, repo=None, song: str = "") -> None:
     """Everything to do, in working order. Warnings about the comparison itself come first."""
+    ignore = (repo, song) if repo is not None and song else None
     st.subheader("Your mix plan")
     st.markdown(f'<p class="summary-line">{html.escape(plan.headline)}</p>', unsafe_allow_html=True)
     for rec in recs:
@@ -153,18 +197,33 @@ def plan_section(plan, progress, recs, report=None) -> None:
                 st.markdown(f"- Sorted: {t}")
             for t in progress.new:
                 st.markdown(f"- New: {t}")
+    slots: set[str] = set()
+
+    def slot(item) -> str:
+        """Named after the suggestion, not its place, so an open Ignore menu goes away with its card
+        instead of jumping to whichever card moves up into its spot."""
+        base = re.sub(r"[^a-z0-9]+", "_", item_key(item).lower()).strip("_")
+        name, k = base, 1
+        while name in slots:
+            k += 1
+            name = f"{base}_{k}"
+        slots.add(name)
+        return name
+
     for stage in plan.stages:
         theme.stage_header(stage.title, stage.blurb)
         for item in stage.items[:3]:
-            _item_card(item)
+            _item_card(item, ignore, slot(item))
         rest = stage.items[3:]
         if rest:
             with st.expander(f"{len(rest)} more in {stage.title.lower()}"):
                 for item in rest:
-                    _item_card(item)
+                    _item_card(item, ignore, slot(item))
+    if ignore:
+        ignored_section(repo, song)
 
 
-def arrangement_tab(report, ref_timeline, ref_title: str, ref_reason: str, instrumental: bool) -> None:
+def arrangement_tab(report, ref_timeline, ref_title: str, ref_reason: str, instrumental: bool, ignored=frozenset()) -> None:
     theme.about(
         "Your mix and each reference are cut into **big sections and quieter sections**, then the app looks at what plays in each. "
         "Suggestions only appear when your references actually do it. The instrument split comes from an AI separator and can "
@@ -191,9 +250,16 @@ def arrangement_tab(report, ref_timeline, ref_title: str, ref_reason: str, instr
 
     if report.has_refs:
         st.markdown("##### Parts to try")
-        if report.suggestions:
-            for s in report.suggestions:
+        shown = [s for s in report.suggestions if item_key(s) not in ignored]
+        hidden = len(report.suggestions) - len(shown)
+        if shown:
+            for s in shown:
                 theme.suggestion_card(s)
+            if hidden:
+                st.caption(f"{hidden} more you've ignored. Bring them back from the bottom of the Overview tab.")
+        elif hidden:
+            st.caption(f"The {'idea' if hidden == 1 else f'{hidden} ideas'} here {'is' if hidden == 1 else 'are'} ones you've ignored. "
+                       "Bring them back from the bottom of the Overview tab.")
         else:
             st.success("Nothing clearly missing or overdone compared with your references." if report.n_refs >= 3 else
                        "Nothing stands out, though that doesn't mean much with so few references.")

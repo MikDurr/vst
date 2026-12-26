@@ -283,6 +283,13 @@ hr {{ border-color: var(--line); }}
 .chip.add {{ background: {LIME}; }} .chip.raise {{ background: {CYAN}; }} .chip.thin {{ background: {CORAL}; }} .chip.arrange {{ background: {LAVENDER}; }}
 .rec .conf {{ font-size: .86rem; color: #CDB4EA; font-weight: 600; }}
 .rec .where {{ color: #fff; font-weight: 500; }} .rec .caveat {{ color: {YELLOW}; }}
+[class*="st-key-ignore_"] {{ display: flex; justify-content: flex-end; margin: -1.15rem 0 .35rem; }}
+[class*="st-key-ignore_"] button {{ background: transparent; border: none; color: var(--muted); font-size: .82rem;
+  min-height: 1.7rem; padding: .1rem .55rem; }}
+[class*="st-key-ignore_"] button:hover {{ color: #fff; background: rgba(255,255,255,.06); }}
+.muted {{ color: var(--muted); }}
+[data-testid="stPopoverBody"] {{ background: {BG_DEEP} !important; border: 1px solid var(--line); border-radius: 16px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.45); }}
 .plan-stage {{ margin: 1.6rem 0 .2rem; }} .plan-stage h3 {{ margin: 0; color: #fff; font-size: 1.35rem; font-weight: 800; }}
 .plan-stage p {{ margin: .15rem 0 0; color: #CDB4EA; }}
 .chip.fix {{ background: #FF8A8A; }} .chip.check {{ background: {YELLOW}; }} .chip.note {{ background: {LAVENDER}; }} .chip.ok {{ background: {GREEN}; }}

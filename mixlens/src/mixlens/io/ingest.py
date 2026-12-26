@@ -8,7 +8,7 @@ from pathlib import Path
 import soundfile as sf
 import yaml
 
-from mixlens.io.sidecar import RefEntry, register_paths
+from mixlens.io.sidecar import RefEntry, load_references_yaml, register_paths
 from mixlens.io.stems import STEM_NAMES
 
 NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
@@ -75,11 +75,21 @@ def save_sections(song_dir: Path, bars: dict[str, tuple[int, int]]) -> None:
     yaml_path.write_text(yaml.dump(data, sort_keys=False))
 
 
+def find_in_bank(references_dir: Path, data: bytes) -> str | None:
+    """The path of the registered reference with exactly this audio, whatever its name or folder."""
+    for e in load_references_yaml(references_dir):
+        p = references_dir / e.path
+        if p.exists() and p.stat().st_size == len(data) and p.read_bytes() == data:
+            return e.path
+    return None
+
+
 def save_references(references_dir: Path, tags, files: list[tuple[str, bytes]]) -> list[RefEntry]:
     """Write uploaded reference songs untouched (the spec says not to trim or
     normalise them) into references/<first tag>/ and register them with `tags`
     (a list, or a single style). The folder is only for tidiness: songs are found
-    by their tags, whatever folder they're in."""
+    by their tags, whatever folder they're in. Songs already in the bank are skipped, and a
+    different song with a taken file name gets a number instead of replacing the first."""
     from mixlens.io.sidecar import clean_tags
 
     folder = re.sub(r"[^A-Za-z0-9 _-]+", "-", (clean_tags(tags) or ["untagged"])[0]).strip(" -") or "untagged"
@@ -87,7 +97,11 @@ def save_references(references_dir: Path, tags, files: list[tuple[str, bytes]]) 
     style_dir.mkdir(parents=True, exist_ok=True)
     paths = []
     for name, data in files:
-        dest = style_dir / Path(name).name
+        if find_in_bank(references_dir, data):
+            continue
+        dest, k = style_dir / Path(name).name, 2
+        while dest.exists() and dest.read_bytes() != data:
+            dest, k = style_dir / f"{Path(name).stem} ({k}){Path(name).suffix}", k + 1
         dest.write_bytes(data)
         paths.append(dest)
     return register_paths(paths, tags, references_dir)

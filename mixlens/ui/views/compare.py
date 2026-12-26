@@ -8,6 +8,7 @@ import theme
 import widgets
 from mixlens.compare.glossary import ACTIONS, explain, feature_name, format_value, pretty_band, what_it_measures
 from mixlens.compare.dynamics import PLR_CUTS, Z_CUTS, summarize_dynamics
+from mixlens.compare.envelope import reference_count
 from mixlens.compare.plan import write_brief
 from mixlens.pipeline import mix_plan_for, reference_range_key
 from mixlens.compare.balance import build_balance
@@ -35,7 +36,7 @@ def render(repo, cfg, project_root) -> None:
     theme.page_header(picked, f"{n_v} version{'s' if n_v != 1 else ''}. What to do next, the numbers behind it, and how it's changed.")
     c1, c2, c3 = st.columns([2, 2, 1.2], vertical_alignment="bottom")
     song = c1.selectbox("Song", songs, key="cmp_song")
-    widgets.set_current_song(song)
+    widgets.set_current_song(song, "cmp_song")
     song_versions = versions_df[versions_df["song_id"] == song]
     version_opts = sorted(song_versions["version"].unique(), key=lambda v: int(song_versions[song_versions["version"] == v].iloc[0]["version_id"]))
     if st.session_state.get("cmp_version") not in version_opts:
@@ -54,10 +55,10 @@ def render(repo, cfg, project_root) -> None:
     if instrumental:
         # Worked out from the references themselves: if the separator finds next to no vocal in
         # them, they're instrumentals and are compared whole. You can still override it.
-        guessed = _refs_have_vocals(repo, song)
+        guessed, kind_key = _refs_kind(repo, song)
         with st.expander("Instrumental: how it's compared" + ("" if guessed else " (your references look like instrumentals)")):
             kind = st.radio(
-                "Your references are…", [VOCALS, INSTRUMENTALS], horizontal=True, key=f"cmp_refs_kind_{song}",
+                "Your references are…", [VOCALS, INSTRUMENTALS], horizontal=True, key=kind_key,
                 index=0 if guessed else 1,
                 help="References with vocals are compared with their vocals removed, so it's like for like with your instrumental.",
             )
@@ -69,8 +70,9 @@ def render(repo, cfg, project_root) -> None:
     if titles:
         everything = "All my references"
         options = [everything] + sorted(set(titles.values()))
-        widgets.guard("cmp_target", options)
-        choice = st.selectbox("Aim at", options, key="cmp_target",
+        target_key = f"cmp_target_{song}"   # per song: aiming one song at a reference says nothing about the next
+        widgets.guard(target_key, options)
+        choice = st.selectbox("Aim at", options, key=target_key,
                               help="Compare against the whole reference set, or base the arrangement suggestions on one song you're trying to get close to.")
         if choice != everything:
             target = next((i for i, t in titles.items() if t == choice), None)
@@ -82,7 +84,7 @@ def render(repo, cfg, project_root) -> None:
     values = {(r["feature"], r["band"]): float(r["value"]) for _i, r in features_df.iterrows()}
     envelopes = repo.get_envelopes(range_key)
     report = build_balance(values, envelopes)
-    n_refs = min((e.n for e in envelopes.values()), default=0)
+    n_refs = reference_count(envelopes)
 
     tab_overview, tab_arr, tab_vocal, tab_inst, tab_depth, tab_tone, tab_history, tab_numbers = st.tabs(
         ["Overview", "Arrangement", "Vocal chain", "Instruments", "Space & depth", "Tone", "History", "All numbers"]
@@ -101,7 +103,7 @@ def render(repo, cfg, project_root) -> None:
             _render_label(repo, version_id)
         o2.download_button("Download these notes", brief, file_name=f"{song}_{version}_mix_notes.md", mime="text/markdown",
                            key="brief_download", use_container_width=True)
-        compare_parts.plan_section(plan, result["progress"], recs, arrangement)
+        compare_parts.plan_section(plan, result["progress"], recs, arrangement, repo, song)
         _render_dynamics(repo, version_id, range_key, result.get("unmastered", False))
         if instrumental:
             st.caption(
@@ -123,7 +125,8 @@ def render(repo, cfg, project_root) -> None:
         else:
             ref_id = target if target is not None else (arrangement.closest[0].ref_id if arrangement.closest else None)
             compare_parts.arrangement_tab(arrangement, repo.get_timeline("ref", ref_id) if ref_id is not None else None,
-                                          titles.get(ref_id, ""), "the one you're aiming at" if target is not None else "your closest", instrumental)
+                                          titles.get(ref_id, ""), "the one you're aiming at" if target is not None else "your closest", instrumental,
+                                          set(repo.ignored_suggestions(song)))
             _render_section_names(repo, cfg, project_root, song, version, version_id)
 
     # ---- Vocal chain: your vocal against your vocal references ----
@@ -204,6 +207,13 @@ def _refs_have_vocals(repo, song: str) -> bool:
     feats = repo.features_for_paths(repo.get_song_refs(song))
     vox = feats[(feats["feature"] == "stem_level") & (feats["band"] == "vocals")]["value"]
     return vox.empty or float(vox.median()) > -25
+
+
+def _refs_kind(repo, song: str) -> tuple[bool, str]:
+    """(do the references have vocals, the key of the radio that overrides it). The key carries the guess,
+    so changing the references to the other kind asks again instead of keeping the old answer."""
+    guessed = _refs_have_vocals(repo, song)
+    return guessed, f"cmp_refs_kind_{song}_{'vocal' if guessed else 'inst'}"
 
 
 def _render_reference_line(repo, song: str, style: str) -> None:

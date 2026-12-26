@@ -268,7 +268,7 @@ def build_vocal_chain(yours: dict, refs: list[dict], pins: set[str], bpm: float 
             verdict, moves = (PINNED if pinned else IN_LINE), []
             summary = "Inside your references' range." + (f" {extra_find}" if extra_find else "")
         results.append(StageResult(stage, verdict, summary, moves, metrics))
-    n = min((m.n for r in results for m in r.metrics if m.n), default=0)
+    n = max((m.n for r in results for m in r.metrics if m.n), default=0)   # some metrics only apply to some songs
     return VocalChainReport(results, n, _headline(results, n, measured), measured)
 
 

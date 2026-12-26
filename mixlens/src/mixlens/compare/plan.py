@@ -6,6 +6,7 @@ before the balance is right.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field, replace
 
 from mixlens.compare.arrangement import ArrangementReport, Suggestion
@@ -56,10 +57,21 @@ class PlanStage:
 class MixPlan:
     stages: list[PlanStage]
     headline: str
+    ignored: list = field(default_factory=list)   # cards left out because you chose to ignore them
 
     @property
     def total(self) -> int:
         return sum(len(s.items) for s in self.stages)
+
+
+def item_key(item) -> str:
+    """What a suggestion is about, steady across versions, so ignoring it sticks: the measurement
+    behind it, or for an arrangement idea its kind and part. Its numbers can change; this doesn't."""
+    if isinstance(item, Suggestion):
+        return f"arr|{item.kind}|{item.element}|{item.tier}"
+    if item.feature:
+        return f"{item.feature}|{item.band}"
+    return "title|" + re.sub(r"-?\d+(?:\.\d+)?", "#", item.title)
 
 
 def _rec_stage(rec: Recommendation) -> str:
@@ -105,7 +117,8 @@ def vocal_items(report) -> tuple[list[Recommendation], set[tuple[str, str]]]:
         why = res.summary + (" (A rough reading: it can be fooled by the mix.)" if res.stage.rough else "")
         ev = ev or ("The curve is on the Vocal chain tab." if res.stage.key == "eq" else "")
         items.append(Recommendation(CHECK, VOCAL_TITLES.get(res.stage.key, f"Vocal {res.stage.title.lower()}"), why,
-                                    " ".join(res.moves) or "Solo your vocal next to a reference vocal and compare.", ev, VOCAL))
+                                    " ".join(res.moves) or "Solo your vocal next to a reference vocal and compare.", ev, VOCAL,
+                                    feature=f"vocal_stage:{res.stage.key}"))
     return items, covered
 
 
@@ -119,13 +132,15 @@ def depth_item(depth) -> tuple[Recommendation | None, set[tuple[str, str]]]:
     title = "The mix sounds flat next to your references" if depth.label == FLAT else "The mix is a little flatter than your references"
     why = ". ".join(depth.drivers) + "." if depth.drivers else depth.headline
     return Recommendation(FIX if depth.label == FLAT else CHECK, title, why, depth.advice or "Add movement between sections.",
-                          "See the Space & depth tab.", SPACE), covered
+                          "See the Space & depth tab.", SPACE, feature="depth"), covered
 
 
 def build_plan(recs: list[Recommendation], arrangement: ArrangementReport | None, has_range: bool = True,
-               unmastered: bool = False, extra: list[Recommendation] = (), covered: set[tuple[str, str]] = frozenset()) -> MixPlan:
+               unmastered: bool = False, extra: list[Recommendation] = (), covered: set[tuple[str, str]] = frozenset(),
+               ignored: set[str] = frozenset()) -> MixPlan:
     """`extra`: cards from the other tabs (depth, vocal chain); `covered`: (feature, band) pairs
-    those cards speak for, so the same thing isn't said twice."""
+    those cards speak for, so the same thing isn't said twice; `ignored`: `item_key`s you've
+    chosen to ignore, left out (and set aside on `MixPlan.ignored`)."""
     by_key = {key: PlanStage(key, title, blurb) for key, title, blurb in STAGES}
     if unmastered:
         by_key[MASTER] = PlanStage(MASTER, "When you master it", UNMASTERED_BLURB)
@@ -137,9 +152,14 @@ def build_plan(recs: list[Recommendation], arrangement: ArrangementReport | None
             by_key[_rec_stage(rec)].items.append(rec)
     if arrangement:
         by_key[ARRANGEMENT].items[:0] = arrangement.suggestions
+    left_out = []
+    for stage in by_key.values():
+        left_out += [i for i in stage.items if item_key(i) in ignored]
+        stage.items = [i for i in stage.items if item_key(i) not in ignored]
     stages = [s for s in by_key.values() if s.items]
     _cap_fix_first(stages)
-    return MixPlan(stages, _headline(stages, arrangement, has_range))
+    suggestions = [i for i in by_key[ARRANGEMENT].items if isinstance(i, Suggestion)]
+    return MixPlan(stages, _headline(stages, arrangement, has_range, suggestions), left_out)
 
 
 def _cap_fix_first(stages: list[PlanStage]) -> None:
@@ -155,7 +175,7 @@ def _cap_fix_first(stages: list[PlanStage]) -> None:
                 stage.items[i] = replace(item, severity=CHECK)
 
 
-def _headline(stages: list[PlanStage], report: ArrangementReport | None, has_range: bool) -> str:
+def _headline(stages: list[PlanStage], report: ArrangementReport | None, has_range: bool, suggestions: list[Suggestion]) -> str:
     keys = {s.key: s for s in stages}
     safety = keys.get(SAFETY)
     if safety and any(getattr(i, "severity", "") == FIX for i in safety.items):
@@ -172,7 +192,6 @@ def _headline(stages: list[PlanStage], report: ArrangementReport | None, has_ran
     if few:
         s = "" if report.n_refs == 1 else "s"
         return f"Treat these as ideas to try: you only have {report.n_refs} reference{s}. Add at least 3, ideally 8 to 20, for firmer advice."
-    suggestions = report.suggestions
     firm = [i for i in suggestions if i.confidence in ("high", "medium")]
     if len(firm) >= 2:
         return "The biggest wins are in the arrangement, so start there: changing what's playing will shift the rest of this list."
@@ -262,6 +281,9 @@ def write_brief(song: str, version: str, style: str, plan: MixPlan, report: Arra
             out += [stage.blurb, ""]
         for item in stage.items:
             out += _plain_item(item)
+    if plan.ignored:
+        n = len(plan.ignored)
+        out += ["", f"_Left out: {n} suggestion{'s' if n != 1 else ''} you've chosen to ignore._"]
     if report and report.sections:
         out += ["", "## Section by section", "", "| Section | Size | Playing | Compared with references |", "|---|---|---|---|"]
         for s in report.sections:

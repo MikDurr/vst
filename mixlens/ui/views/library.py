@@ -12,7 +12,7 @@ import widgets
 from mixlens.compare.plan import SAFETY
 from mixlens.compare.recommend import CHECK, FIX
 from mixlens.pipeline import mix_plan_for, reference_range_key
-from views.compare import LABELS, VOCALS, _refs_have_vocals
+from views.compare import LABELS, VOCALS, _refs_kind
 
 PER_ROW = 3
 
@@ -63,10 +63,11 @@ def _summary(repo, cfg, song: str, version: str, version_id: int, instrumental: 
     Matches the song's page, including how an instrumental's references are compared."""
     refs_have_vocals = True
     if instrumental:
-        kind = st.session_state.get(f"cmp_refs_kind_{song}")
-        refs_have_vocals = kind == VOCALS if kind else _refs_have_vocals(repo, song)
+        guessed, kind_key = _refs_kind(repo, song)
+        kind = st.session_state.get(kind_key)
+        refs_have_vocals = kind == VOCALS if kind else guessed
     key = (version_id, refs_have_vocals, repo.data_revision(), tuple(repo.get_song_refs(song)), tuple(repo.vocal_ref_paths(song)),
-           tuple(repo.vocal_pins()), instrumental)
+           tuple(repo.vocal_pins()), instrumental, tuple(sorted(repo.ignored_suggestions(song))))
     cache = st.session_state.setdefault("_lib_cache", {})
     if cache.get(song, (None,))[0] == key:
         return cache[song][1]

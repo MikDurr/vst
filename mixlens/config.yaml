@@ -170,3 +170,33 @@ hints:
       - {feature: vox_consistency, direction: high}
       - {feature: csi_p10, direction: gap_below, other: csi, threshold: 0.15}
     message: "Vocal level uneven; quiet words sink below the mix. More compression or level riding."
+
+# Stuck mode (`mixlens stuck`): real instrument-group bounces instead of the separator.
+# Every number here is a starting guess, to be tuned against your ears (stem-mode-spec.md).
+stuck:
+  window_bars: 4             # with no sections in song.yaml, the song is judged in blocks this long
+  zones:
+    - {name: sub, low: 30, high: 60}
+    - {name: bass, low: 60, high: 150}
+    - {name: mud, low: 150, high: 500}
+    - {name: mids, low: 500, high: 2000}
+    - {name: presence, low: 2000, high: 6000}
+    - {name: air, low: 6000, high: 16000}
+  sum_warn_db: -30.0         # dry - sum(groups), against dry
+  sum_stop_db: -15.0
+  no_reverb_db: -40.0        # full - dry quieter than this against full: no reverb found
+  culprit_share: 0.6
+  buildup_n_eff: 3.0
+  buildup_max_share: 0.45
+  pair_top_two: 0.75
+  too_strong_db: 2.0         # a zone this far above its own median across the song (against total level)
+  above_refs_db: 0.0         # or this far above your references' range for that zone
+  quiet_zone_db: -35.0       # zones holding less than this of the bar range's energy are skipped (real mixes stay above -30)
+  culprit_mute_db: 3.0       # muting the culprit must drop the zone this much for high confidence
+  clash_min: 0.45            # mean overlap x prominence for a pair to clash in a band
+  clash_amount_db: 3.0       # how a clash at clash_min ranks against a zone that far over its range
+  clash_min_bars: 2          # a clash has to last this many bars to count
+  prominence_db: 30.0        # a band this far below the frame's loudest band has prominence 0
+  active_db: 40.0            # a part plays in a frame within this many dB of its loud frames
+  kick_window_ms: 100
+  max_findings: 3

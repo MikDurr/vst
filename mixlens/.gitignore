@@ -6,3 +6,6 @@ __pycache__/
 mixlens.db
 mixes/*/*.wav
 mixes/*/song.yaml
+# code, not audio (the repo-wide rule ignores every folder called stems)
+!src/mixlens/stems/
+!tests/stems/

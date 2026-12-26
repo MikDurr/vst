@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from mixlens.compare.envelope import Envelope, build_envelopes
+from mixlens.compare.envelope import Envelope, build_envelopes, drop_thin
 from mixlens.checks.peaks import CheckResult
 from mixlens.types import FeatureRow
 
@@ -44,6 +44,8 @@ def _tags(raw, style) -> list[str]:
         tags = []
     return tags or ([style.split(INSTRUMENTAL_SUFFIX)[0]] if style else [])
 
+
+IGNORED = "ignored_suggestions"
 
 class Repo:
     def __init__(self, db_path: str | Path):
@@ -183,6 +185,12 @@ class Repo:
                 [(entity, entity_id, r.feature, r.band, r.value) for r in rows],
             )
 
+    def replace_features(self, entity: str, entity_id: int, rows: list[FeatureRow]) -> None:
+        """Measuring again starts clean, so a reading that no longer applies doesn't linger."""
+        with self.cursor() as cur:
+            cur.execute("DELETE FROM features WHERE entity=? AND entity_id=?", (entity, entity_id))
+        self.insert_features(entity, entity_id, rows)
+
     def insert_checks(self, version_id: int, results: list[CheckResult]) -> None:
         with self.cursor() as cur:
             cur.executemany(
@@ -277,7 +285,7 @@ class Repo:
     def get_envelopes(self, style: str) -> dict[tuple[str, str], Envelope]:
         if _parse_song_key(style):
             features = self.get_features_for_style(style, entity="ref")
-            return {(e.feature, e.band): e for e in build_envelopes(features)} if not features.empty else {}
+            return drop_thin({(e.feature, e.band): e for e in build_envelopes(features)}) if not features.empty else {}
         df = self._read_sql("SELECT * FROM envelopes WHERE style=?", (style,))
         out = {}
         for _idx, row in df.iterrows():
@@ -295,20 +303,21 @@ class Repo:
     def set_ref_meta(self, path: str, artist: str, title: str, note: str, tags: list[str]) -> None:
         """Keep a measured reference's details in step with the bank (both its rows)."""
         with self.cursor() as cur:
-            for p in (path, path + ACCOMPANIMENT_TAG):
-                cur.execute("UPDATE refs SET artist=?, title=?, note=?, tags=? WHERE path=?",
-                            (artist, title, note, json.dumps(list(tags)), p))
+            style = tags[0] if tags else ""   # the first tag, as in references.yaml
+            for p, s in ((path, style), (path + ACCOMPANIMENT_TAG, style + INSTRUMENTAL_SUFFIX)):
+                cur.execute("UPDATE refs SET style=?, artist=?, title=?, note=?, tags=? WHERE path=?",
+                            (s, artist, title, note, json.dumps(list(tags)), p))
 
     def ref_tags(self) -> dict[str, list[str]]:
         """{path: tags} for measured references (full-mix rows)."""
         df = self._read_sql("SELECT path, style, tags FROM refs")
         return {r["path"]: _tags(r["tags"], r["style"]) for _i, r in df.iterrows() if not str(r["path"]).endswith(ACCOMPANIMENT_TAG)}
 
-    def bank_features(self) -> pd.DataFrame:
-        """Every measured reference in the bank, full mix only (not the vocals-removed rows)."""
+    def bank_features(self, instrumental: bool = False) -> pd.DataFrame:
+        """Every measured reference in the bank: the full mixes, or the vocals-removed rows for an instrumental."""
         return self._read_sql(
             "SELECT f.entity_id, f.feature, f.band, f.value FROM features f JOIN refs r "
-            "ON f.entity='ref' AND f.entity_id=r.ref_id WHERE r.path NOT LIKE ?", ("%" + ACCOMPANIMENT_TAG,))
+            f"ON f.entity='ref' AND f.entity_id=r.ref_id WHERE r.path {'' if instrumental else 'NOT '}LIKE ?", ("%" + ACCOMPANIMENT_TAG,))
 
     def features_for_paths(self, paths: list[str]) -> pd.DataFrame:
         """Feature rows of the bank references at `paths` (full mix)."""
@@ -335,6 +344,26 @@ class Repo:
         mix references when none are picked."""
         return self.get_pref(song_id, "vocal_refs") or self.get_song_refs(song_id)
 
+    # ---- suggestions you've chosen to ignore: {item_key: title}, per song or for every song ("*")
+    def ignored_suggestions(self, song_id: str) -> dict[str, dict]:
+        """{key: {"title", "all_songs"}} for everything ignored on this song, including what's ignored everywhere."""
+        out = {k: {"title": t, "all_songs": True} for k, t in self.get_pref("*", IGNORED, {}).items()}
+        out.update({k: {"title": t, "all_songs": False} for k, t in self.get_pref(song_id, IGNORED, {}).items() if k not in out})
+        return out
+
+    def ignore_suggestion(self, song_id: str, key: str, title: str, all_songs: bool = False) -> None:
+        scope = "*" if all_songs else song_id
+        current = self.get_pref(scope, IGNORED, {})
+        current[key] = title
+        self.set_pref(scope, IGNORED, current)
+
+    def unignore_suggestion(self, song_id: str, key: str) -> None:
+        """Bring it back on this song. If it was ignored for every song, that ends too."""
+        for scope in (song_id, "*"):
+            current = self.get_pref(scope, IGNORED, {})
+            if current.pop(key, None) is not None:
+                self.set_pref(scope, IGNORED, current)
+
     def vocal_pins(self) -> list[str]:
         """Vocal-chain stages that are 'my style' across all songs. Hard tuning and vocoder by
         default: that's the sound you go for."""
@@ -348,6 +377,12 @@ class Repo:
         with self.cursor() as cur:
             cur.execute("DELETE FROM song_refs WHERE song_id=?", (song_id,))
             cur.executemany("INSERT OR IGNORE INTO song_refs (song_id, path) VALUES (?, ?)", [(song_id, p) for p in paths])
+
+    def songs_using(self, paths) -> list[str]:
+        """Every song with any of these references ticked, analyzed yet or not."""
+        paths = list(paths)
+        df = self._read_sql(f"SELECT DISTINCT song_id FROM song_refs WHERE path IN ({','.join('?' * len(paths))}) ORDER BY song_id", tuple(paths))
+        return df["song_id"].tolist()
 
     def _song_ref_ids(self, song_id: str, instrumental: bool) -> list[int]:
         paths = self.get_song_refs(song_id)
@@ -383,10 +418,11 @@ class Repo:
         return self._read_sql("SELECT * FROM versions")
 
     def data_revision(self) -> tuple:
-        """Changes whenever anything is measured, re-analyzed or deleted: a cheap key for
-        caching summaries built from the features."""
-        df = self._read_sql("SELECT COUNT(*) AS n, COALESCE(MAX(rowid), 0) AS m FROM features")
-        return int(df.iloc[0]["n"]), int(df.iloc[0]["m"])
+        """Changes whenever anything is saved, here or by another program: a cheap key for caching
+        summaries. Counting rows isn't enough, as measuring again replaces values one for one."""
+        with self.cursor() as cur:
+            n = cur.execute("SELECT COUNT(*) FROM features").fetchone()[0]
+            return n, self._conn.total_changes, cur.execute("PRAGMA data_version").fetchone()[0]
 
     # -- deleting -----------------------------------------------------------
 

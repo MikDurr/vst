@@ -44,7 +44,8 @@ QUIET_DB = -50.0        # a stem running past the mix may be trimmed if what's p
 _HOP_S = 0.01
 
 
-def check_alignment(stems: dict[str, np.ndarray], tolerance_samples: int = 0, sr: int | None = None) -> dict[str, np.ndarray]:
+def check_alignment(stems: dict[str, np.ndarray], tolerance_samples: int = 0, sr: int | None = None,
+                    base: str = "mix") -> dict[str, np.ndarray]:
     """Bring every stem to the mix's length, or explain why it can't be.
 
     All stems should be bounced over the same range, from the start of the song (spec 1.1). A DAW
@@ -57,19 +58,19 @@ def check_alignment(stems: dict[str, np.ndarray], tolerance_samples: int = 0, sr
     lo, hi = min(lengths.values()), max(lengths.values())
     if hi - lo <= tolerance_samples:
         return stems
-    if sr is None or "mix" not in stems:
+    if sr is None or base not in stems:
         raise ValueError(f"Stem lengths misaligned beyond tolerance: {lengths}")
 
-    mix = stems["mix"]
+    mix = stems[base]
     n = mix.shape[-1]
     out, problems = dict(stems), []
     for name, audio in stems.items():
-        if name == "mix" or abs(audio.shape[-1] - n) <= tolerance_samples:
+        if name == base or abs(audio.shape[-1] - n) <= tolerance_samples:
             continue
         here = f"`{name}` is {audio.shape[-1] / sr:.1f} s"
         start = stem_start_in_mix(audio, mix, sr)
         if start is None:
-            problems.append(f"{here}, against {n / sr:.1f} s for the mix, and it couldn't be matched against the mix to line it up.")
+            problems.append(f"{here}, against {n / sr:.1f} s for `{base}`, and it couldn't be matched against `{base}` to line it up.")
             continue
         if abs(start) > STARTS_MATCH_S:
             where = (f"its sound belongs {start:.1f} s into the song, so its bounce started there instead of at the top"
@@ -81,11 +82,11 @@ def check_alignment(stems: dict[str, np.ndarray], tolerance_samples: int = 0, sr
         elif _db(audio[:, n:]) < QUIET_DB:
             out[name] = audio[:, :n]
         else:
-            problems.append(f"{here}: it lines up with the mix but keeps playing {(audio.shape[-1] - n) / sr:.1f} s past its end.")
+            problems.append(f"{here}: it lines up with `{base}` but keeps playing {(audio.shape[-1] - n) / sr:.1f} s past its end.")
     if problems:
         raise ValueError(
-            f"The stems don't line up with the mix ({n / sr:.1f} s).\n- " + "\n- ".join(problems) + "\n"
-            "Bounce every stem over the same range: from the very start of the song to its end, the same range as the mix. "
+            f"The stems don't line up with {'the mix' if base == 'mix' else f'`{base}`'} ({n / sr:.1f} s).\n- " + "\n- ".join(problems) + "\n"
+            f"Bounce every stem over the same range: from the very start of the song to its end, the same range as {'the mix' if base == 'mix' else f'`{base}`'}. "
             "Trimming or re-cutting a clip doesn't change where its bounce starts."
         )
     return out

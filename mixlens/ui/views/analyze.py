@@ -112,10 +112,11 @@ def _start_analysis(repo, cfg, project_root: Path, song_dir: Path, song: str, ve
         res = analyze_version(song_dir, version, cfg, repo, cache, force=force)
         if res.get("skipped"):
             return "Nothing changed since the last analysis."
+        from views.compare import _refs_have_vocals  # here, as that page imports this one
+
         info = repo.get_song(song) or {}
-        recs, _results, _has = recommendations_for(
-            repo, cfg, res["version_id"], reference_range_key(info.get("style", ""), info.get("instrumental", False), song=song)
-        )
+        range_key = reference_range_key(info.get("style", ""), info.get("instrumental", False), _refs_have_vocals(repo, song), song=song)
+        recs, _results, _has = recommendations_for(repo, cfg, res["version_id"], range_key)
         n_fix = sum(r.severity == "fix" for r in recs)
         n_check = sum(r.severity == "check" for r in recs)
         return f"{n_fix} thing{'s' if n_fix != 1 else ''} to fix, {n_check} to take a look at."

@@ -33,7 +33,7 @@ def render(repo, cfg) -> None:
         songs = sorted(versions_df["song_id"].unique())
         widgets.follow_current_song("reg_song", songs)
         song = st.selectbox("Song", songs, key="reg_song")
-        widgets.set_current_song(song)
+        widgets.set_current_song(song, "reg_song")
         song_versions = versions_df[versions_df["song_id"] == song]
         v_opts = sorted(song_versions["version"].unique())
         widgets.guard("reg_version", v_opts)
