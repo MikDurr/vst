@@ -184,6 +184,8 @@ stuck:
     - {name: air, low: 6000, high: 16000}
   sum_warn_db: -30.0         # dry - sum(groups), against dry
   sum_stop_db: -15.0
+  duck_window_ms: 9.0        # how finely lost ducking is worked out from dry
+  duck_min_better_db: 6.0    # and used only if it closes the gap by this much
   no_reverb_db: -40.0        # full - dry quieter than this against full: no reverb found
   culprit_share: 0.6
   buildup_n_eff: 3.0

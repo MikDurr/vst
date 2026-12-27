@@ -168,7 +168,7 @@ def ignored_section(repo, song: str) -> None:
         return
     n = len(ignored)
     with st.expander(f"{n} suggestion{'s' if n != 1 else ''} you've ignored"):
-        st.caption("These stay out of the plan, your notes and the Library on every new version. "
+        st.caption("These stay out of the plan, your notes and the Songs page on every new version. "
                    "Bringing back one you ignored for all your songs brings it back everywhere.")
         for i, (key, info) in enumerate(sorted(ignored.items(), key=lambda kv: kv[1]["title"].lower())):
             c1, c2 = st.columns([5, 1.3], vertical_alignment="center")

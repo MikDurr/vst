@@ -1,5 +1,5 @@
-"""Analyze page: add the bounces for a mix, then analyze. Three clear steps:
-the files, which song they belong to, and go."""
+"""The add form, opened from Songs or from a song's page: the files, which song they belong to, and go.
+Also what a song's page shows for a version that isn't analyzed yet."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,6 +8,7 @@ import pandas as pd
 import streamlit as st
 
 import jobs
+import nav
 import theme
 import widgets
 from mixlens.checks.peaks import any_fail
@@ -17,6 +18,7 @@ from mixlens.io.stems import STEM_NAMES
 from mixlens.pipeline import analyze_version, recommendations_for, reference_range_key, run_checks_only
 
 
+NEW_SONG, OLD_SONG = "Start a new song", "Add to an existing song"
 ROLE_LABELS = {
     "(ignore)": "Not part of this song", "mix": "Full mix", "vox_dry": "Vocal, dry (no reverb/delay)",
     "vox_wet": "Vocal effects only (reverb/delay)", "inst": "Instrumental", "vox_full": "Vocal with effects",
@@ -126,11 +128,20 @@ def _start_analysis(repo, cfg, project_root: Path, song_dir: Path, song: str, ve
 
 
 def render(repo, cfg, project_root: Path) -> None:
-    theme.page_header("Analyze", "Add your bounces, check the peaks, and get a list of what to fix.")
     songs = _discover_songs(project_root)
-
+    _apply_pending_state(songs)
+    back = st.session_state.get("_add_from")   # the song whose page opened this form
+    if st.button(f"← Back to {back}" if back else "← All songs", key="add_back", type="tertiary"):
+        st.session_state.pop("_add_from", None)
+        nav.go(nav.SONG if back else nav.HOME, back)
+    theme.page_header("Add a mix", "A new song, or a new bounce of one you already have.")
     _render_add(repo, cfg, project_root, songs)
-    _render_library(repo, cfg, project_root, songs)
+
+
+def add_version(song: str) -> None:
+    """Open the add form for a new version of this song."""
+    st.session_state.update({"up_song_mode": OLD_SONG, "up_song_pick": song, "_up_last_pick": None, "_add_from": song})
+    nav.go(nav.ADD)
 
 
 def _apply_pending_state(songs: dict[str, Path]) -> None:
@@ -139,7 +150,7 @@ def _apply_pending_state(songs: dict[str, Path]) -> None:
     for key, value in st.session_state.pop("_up_pending", {}).items():
         st.session_state[key] = value
     pick = st.session_state.get("up_song_pick")
-    if (st.session_state.get("up_song_mode") == "Add to an existing song" and pick in songs
+    if (st.session_state.get("up_song_mode") == OLD_SONG and pick in songs
             and st.session_state.get("_up_last_pick") != pick):
         st.session_state.update(_song_defaults(pick, songs[pick]))
 
@@ -163,8 +174,6 @@ def load_yaml(path: Path) -> dict:
 
 
 def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
-    _apply_pending_state(songs)
-    st.subheader("Add a mix")
     theme.callout(
         "<b>Drop in your mix, name the song, press Analyze.</b> That's all that's needed: tempo, vocals and the rest are "
         "worked out for you. Adding the vocal stems as well gives exact reverb readings. Each re-bounce is a new version "
@@ -194,7 +203,7 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
         st.session_state["_up_parsed"] = (parsed, tuple(names))
         in_library = parsed[0] in songs
         st.session_state["_up_pending"] = {
-            "up_song_mode": "Add to an existing song" if in_library else "Start a new song",
+            "up_song_mode": OLD_SONG if in_library else NEW_SONG,
             **({"up_song_pick": parsed[0], "_up_last_pick": None} if in_library else {"up_song_name": parsed[0]}),
             "up_version": parsed[1],
         }
@@ -247,11 +256,11 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
     st.markdown("##### Which song is this?")
     if parsed:
         st.caption(f"From your file names we picked the song '{parsed[0]}' and version '{parsed[1]}'. Change them below if that's wrong.")
-    options = ["Add to an existing song", "Start a new song"] if songs else ["Start a new song"]
+    options = [OLD_SONG, NEW_SONG] if songs else [NEW_SONG]
     if st.session_state.get("up_song_mode") not in options:
         st.session_state["up_song_mode"] = options[-1]
     mode = st.radio("Song", options, horizontal=True, key="up_song_mode", label_visibility="collapsed")
-    existing = mode == "Add to an existing song"
+    existing = mode == OLD_SONG
 
     if existing:
         widgets.guard("up_song_pick", songs)
@@ -334,65 +343,53 @@ def _render_add(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
     version = version.strip()
     if go:
         _start_analysis(repo, cfg, project_root, song_dir, name, version, force=True)
-        st.toast(f"Analysis of {name} {version} started. It keeps running if you switch pages.")
-    else:
-        st.toast(f"Saved {name} {version}.")
     st.session_state["_up_pending"] = {
-        "up_song_mode": "Add to an existing song", "up_song_pick": name, "_up_last_pick": None,
-        "up_src_folder": "", "up_replace": False,
+        "up_song_mode": OLD_SONG, "up_song_pick": name, "_up_last_pick": None, "up_src_folder": "", "up_replace": False,
     }
-    st.session_state.pop("_up_src_cache", None)
-    st.rerun()
+    widgets.reset_source("up_src")
+    if derive_warnings:
+        st.rerun()   # stay here, where the warning shows
+    st.toast(f"Analyzing {name} {version}." if go else f"Saved {name} {version}.")
+    st.session_state.pop("_add_from", None)
+    nav.go(nav.SONG, name, version)
 
 
-def _render_library(repo, cfg, project_root: Path, songs: dict[str, Path]) -> None:
-    st.subheader("Your mixes")
-    if not songs:
-        st.caption("Nothing here yet. Add your first mix above.")
+def saved_version(repo, cfg, project_root: Path, song: str, version: str) -> None:
+    """In place of results, for a version whose files are saved but that hasn't been analyzed."""
+    song_dir = project_root / "mixes" / song
+    if jobs.is_running("analyze", song, version):
+        theme.callout(f"<b>{song} {version} is being analyzed.</b> Its results show up here when it's done. You can leave this page.")
         return
-    analyzed = {(r["song_id"], r["version"]) for _i, r in repo.get_all_versions().iterrows()}
-    for song, song_dir in songs.items():
-        info = load_song_yaml(song_dir)
-        detected = bool(load_yaml(song_dir / "song.yaml").get("bpm_detected"))
-        tags = " · ".join(t for t in (
-            (f"{info.bpm:g} BPM" + (" (detected)" if detected else "")) if info.bpm else "BPM detected at analysis",
-            "instrumental" if info.instrumental else "",
-        ) if t)
-        for version in reversed(_versions(song_dir)):
-            c1, c2, c3, c4, c5 = st.columns([3, 1.4, 1.3, 1.3, .6], vertical_alignment="center")
-            c1.markdown(f"**{song}** {version}  \n<span style='color:#E3D2F7;font-size:.9rem'>{tags}</span>", unsafe_allow_html=True)
-            busy = jobs.is_running("analyze", song, version)
-            done = (song, version) in analyzed
-            c2.markdown(
-                f'<span class="chip {"note" if busy else "ok" if done else "check"}">'
-                f'{"Analyzing…" if busy else "Analyzed" if done else "Not analyzed"}</span>', unsafe_allow_html=True)
-            if c3.button("Re-analyze" if done else "Analyze", key=f"lib_a_{song}_{version}", disabled=busy,
-                         type="secondary" if done else "primary", use_container_width=True):
-                _start_analysis(repo, cfg, project_root, song_dir, song, version, force=done)
-                st.rerun()
-            if c4.button("View results", key=f"lib_v_{song}_{version}", disabled=not done, use_container_width=True):
-                st.session_state["nav_target"] = "Song"
-                st.session_state["cmp_song"], st.session_state["cmp_version"] = song, version
-                st.session_state["_current_song"] = song
-                st.rerun()
-            with c5.popover("⋯", use_container_width=True):
-                st.caption(f"Delete {song} {version} and its results? This removes the saved audio files.")
-                if st.button("Delete this version", key=f"lib_d_{song}_{version}"):
-                    _delete_version(repo, song_dir, song, version)
-                    st.rerun()
+    theme.callout(f"<b>{song} {version} is saved but not analyzed yet.</b> The analysis runs in the background. If you only want to "
+                  "know whether it clips, the peak check takes a few seconds.")
+    c1, c2, _ = st.columns([1.2, 1.4, 3])
+    if c1.button(f"Analyze {version}", type="primary", key="saved_analyze", use_container_width=True):
+        _start_analysis(repo, cfg, project_root, song_dir, song, version, force=False)
+        st.rerun()
+    if c2.button("Just check the peaks", key="saved_peaks", use_container_width=True):
+        try:
+            results, _s = run_checks_only(song_dir, version, cfg)
+        except Exception as e:  # noqa: BLE001 -- shown to the user
+            st.error(f"Check failed: {e}")
+        else:
+            _render_check_results(results)
 
-    with st.expander("Quick peak check (no analysis)"):
-        widgets.guard("up_peak_song", songs)
-        song = st.selectbox("Song", sorted(songs), key="up_peak_song")
-        widgets.guard("up_peak_version", _versions(songs[song]))
-        version = st.selectbox("Version", _versions(songs[song]), key="up_peak_version")
-        if st.button("Check peaks"):
-            try:
-                results, _s = run_checks_only(songs[song], version, cfg)
-            except Exception as e:
-                st.error(f"Check failed: {e}")
-            else:
-                _render_check_results(results)
+
+def version_menu(repo, cfg, project_root: Path, song: str, version: str, analyzed: bool) -> None:
+    """The less common things to do with a version: analyze it again, or delete it."""
+    song_dir = project_root / "mixes" / song
+    busy = jobs.is_running("analyze", song, version)
+    if analyzed and version in _versions(song_dir):
+        st.caption("Analyze it again, for example after changing its files.")
+        if st.button("Re-analyze", key="ver_again", disabled=busy, use_container_width=True):
+            _start_analysis(repo, cfg, project_root, song_dir, song, version, force=True)
+            st.rerun()
+    st.caption(f"Delete {song} {version}: its saved audio files and its results. This can't be undone.")
+    sure = st.checkbox(f"Yes, delete {version}", key=f"ver_sure_{song}_{version}", disabled=busy)
+    if st.button("Delete this version", key="ver_delete", disabled=busy or not sure, use_container_width=True):
+        _delete_version(repo, song_dir, song, version)
+        left = _versions(song_dir) or not repo.get_versions_for_song(song).empty
+        nav.go(nav.SONG if left else nav.HOME, song if left else None)
 
 
 def _render_check_results(results) -> None:

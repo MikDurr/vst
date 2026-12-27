@@ -16,6 +16,7 @@ from mixlens.stems.zones import (BUILDUP, CULPRIT, EPS, HIGH, LOW, MEDIUM, MIXED
                                  ltas_db, merge, windows, zone_results)
 
 WEIGHT = {HIGH: 1.0, MEDIUM: 0.7, LOW: 0.4}
+CLASH = "clash"
 NOTHING = "Nothing stands out, trust your ears."
 
 
@@ -44,7 +45,14 @@ class Finding:
     groups: list[str]
     score: float
     details: list[str]
+    kind: str = MIXED             # the zone verdict, or CLASH
     also: list[tuple[int, int]] = field(default_factory=list)   # other bars with the same problem
+
+    @property
+    def where(self) -> str:
+        """The bars it covers, e.g. "bars 29-44, also 5-12"."""
+        spans = [f"{a}-{b}" if a != b else str(a) for a, b in [(self.first, self.last), *sorted(self.also)]]
+        return ("bar " if self.first == self.last else "bars ") + spans[0] + (", also " + ", ".join(spans[1:]) if self.also else "")
 
 
 @dataclass
@@ -73,6 +81,16 @@ def read_settings(folder: Path) -> Settings:
                 s.sections = {n: (int(a // bar) + 1, max(int(a // bar) + 1, int(np.ceil(b / bar)))) for n, (a, b) in data["sections"].items()}
             return s
     return Settings()
+
+
+def parse_bars(text: str) -> tuple[int, int] | None:
+    """"61-76" or "61" as (first, last); None when blank."""
+    if not text.strip():
+        return None
+    a, _dash, b = text.replace(" ", "").replace("–", "-").partition("-")
+    if not a.isdigit() or (_dash and not b.isdigit()) or int(b or a) < int(a):
+        raise ValueError(f"Bars should look like 61-76, not {text}.")
+    return int(a), int(b or a)
 
 
 def _own_share(sp: Spectra, i: int, first: int, last: int) -> dict[str, float]:
@@ -117,7 +135,7 @@ def zone_finding(r: ZoneResult, sp: Spectra, total_bars: int) -> Finding:
         details.append(f"Against your references' tone range: {r.ref_excess_db:+.1f} dB")
     score = max(r.excess_db, 0.5) * r.window.bars / total_bars * WEIGHT[r.confidence]
     return Finding(title, verdict, _mute_line(r.mute_db), fix, r.confidence, r.window.first, r.window.last, r.low, r.high,
-                   names[:3], score, details)
+                   names[:3], score, details, r.verdict)
 
 
 def clash_finding(c: Clash, total_bars: int, cfg: Config) -> Finding:
@@ -133,7 +151,7 @@ def clash_finding(c: Clash, total_bars: int, cfg: Config) -> Finding:
     details = [f"bars {c.first}-{c.last}, {hz(c.low)} to {hz(c.high)}: clash {c.score:.2f} over {c.cells} band-bars",
                "Own energy in this range: " + ", ".join(f"{n} {s * 100:.0f}%" for n, s in c.own_share.items())]
     return Finding(title, verdict, "", for_clash(c), conf, c.first, c.last, c.low, c.high, [c.a, c.b],
-                   amount * c.bars / total_bars * WEIGHT[conf], details)
+                   amount * c.bars / total_bars * WEIGHT[conf], details, CLASH)
 
 
 def _overlaps(f: Finding, g: Finding) -> bool:
@@ -160,7 +178,7 @@ def analyze(gs: GroupSet, cfg: Config, settings: Settings, bars: tuple[int, int]
     if not settings.bpm:
         from mixlens.dsp.structure import estimate_tempo
         settings.bpm = estimate_tempo(gs.dry.mean(axis=0), gs.sr) or 120.0
-        gs.notes.append(f"No tempo in song.yaml, so bar numbers use a detected {settings.bpm:.0f} BPM. Add `bpm:` if they look off.")
+        gs.notes.append(f"No tempo given, so bar numbers use a detected {settings.bpm:.0f} BPM. Set the BPM if they look off.")
     sp = compute_spectra(gs, cfg, settings.bpm, settings.beats_per_bar, settings.first_bar)
     ws = windows(sp, settings.sections, cfg.get("stuck.window_bars", 4))
     refx = _ref_excess(sp, ref_envelopes) if ref_envelopes else None
@@ -202,10 +220,10 @@ def _ref_excess(sp: Spectra, envelopes: dict):
 
 
 def run(folder: str | Path, cfg: Config, version: str | None = None, bars: tuple[int, int] | None = None,
-        ref_envelopes=None, bpm: float | None = None) -> Report:
-    """Load a folder of group bounces and analyze it."""
+        ref_envelopes=None, bpm: float | None = None, settings: Settings | None = None) -> Report:
+    """Load a folder of group bounces and analyze it, with the folder's song.yaml unless given `settings`."""
     folder = Path(folder)
-    settings = read_settings(folder)
+    settings = settings or read_settings(folder)
     if bpm:
         settings.bpm = bpm
     return analyze(load_group_set(folder, cfg, version), cfg, settings, bars, ref_envelopes)
@@ -219,10 +237,7 @@ def render_text(rep: Report, details: bool = False) -> str:
     if not rep.findings:
         return "\n".join(out + [NOTHING])
     for k, f in enumerate(rep.findings, 1):
-        bars = f"bar {f.first}" if f.first == f.last else f"bars {f.first}-{f.last}"
-        if f.also:
-            bars += ", also " + ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in sorted(f.also))
-        out.append(f"{k}. {f.title}, {bars} ({f.confidence} confidence)")
+        out.append(f"{k}. {f.title}, {f.where} ({f.confidence} confidence)")
         out += [f"   {line}" for line in (f.verdict, f.mute) if line]
         out += [f"   Try: {f.fix.text}", f"   Listen for: {f.fix.listen}"]
         if details:

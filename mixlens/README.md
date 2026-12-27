@@ -118,14 +118,14 @@ opens a Streamlit app with these pages (Regret appears once you've labeled a ver
 
 | Page | Does |
 |---|---|
-| Library | Home: every song as a card with its first fix, how many fixes and ideas are open, peak status and what changed since the last version |
-| Analyze | Add a mix (or a new version), run peak checks or the full analysis (Demucs + all features) |
-| Song | One song's page. Overview leads with the mix plan, which gathers every tab's findings in working order (safety, arrangement, balance, vocal chain, tone, space and depth, dynamics). Tabs: Arrangement, Vocal chain, Instruments, Space & depth, Tone, History (trends across versions and a two-version diff), All numbers |
+| Songs | Home: every song as a card with its first fix, how many fixes and ideas are open, peak status and what changed since the last version. Add a song here, or open one |
+| Songs → a song | One song's page: pick a version, add a new one, re-analyze or delete. Overview leads with the mix plan, which gathers every tab's findings in working order (safety, arrangement, balance, vocal chain, tone, space and depth, dynamics). Tabs: Arrangement, Vocal chain, Instruments, Space & depth, Tone, History (trends across versions and a two-version diff), All numbers |
+| Stuck? | For when something sounds crowded and you can't tell why. Point it at a folder of instrument-group bounces and it says whether it's one part, a buildup or two parts clashing, with the smallest fix. Same analysis as `mixlens stuck FOLDER` |
 | Consistency | Your finished songs side by side: what should match across a project (loudness, tone, width, vocal treatment, balance) and what should differ (tempo, energy shape, instrumentation, groove, harmony) |
 | References | One tagged song bank. Each song ticks its own references; tags are only for searching. Measure, edit, delete, odd-one-out check per song |
 | Regret | Label a version held_up/neutral/regret, and once you have 5+ of each, the effect-size ranking |
 
-The Analyze and References pages call the same `pipeline`/`io` functions the
+The Songs and References pages call the same `pipeline`/`io` functions the
 CLI does — nothing needs to be re-run afterward to pick up what you did in
 the UI, and vice versa; both read and write the same `mixlens.db`.
 

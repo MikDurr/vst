@@ -15,6 +15,7 @@ from mixlens.config import load_config
 from mixlens.db.repo import Repo
 
 import jobs
+import nav
 import theme
 import upkeep
 import widgets
@@ -40,50 +41,26 @@ def main() -> None:
     widgets.keep_state()
     repo = get_repo()
     cfg = get_config()
-    pages = ["Library", "Analyze", "Song", "Consistency", "References"]
-    if not repo.get_labels().empty or st.session_state.get("page") == "Regret":
-        pages.append("Regret")  # appears once you've labeled a version (on a song's page)
-    # Other pages request navigation via nav_target; it has to be applied
-    # before the radio is created, since a widget's state can't change after.
-    old = {"Compare": "Song", "History": "Song"}   # pages that were folded into a song's page
-    if st.session_state.get("page") not in pages:
-        st.session_state["page"] = old.get(st.session_state.get("page"), "Library")
-    target = st.session_state.pop("nav_target", None)
-    target = old.get(target, target)
-    if target in pages:
-        st.session_state["page"] = target
+    tabs = [nav.HOME, nav.STUCK, nav.CONSISTENCY, nav.REFERENCES]
+    if not repo.get_labels().empty or st.session_state.get("page") == nav.REGRET:
+        tabs.append(nav.REGRET)  # appears once you've labeled a version (on a song's page)
+    screen = nav.resolve(tabs)
     n_mixes = len(repo.get_all_versions())
     n_refs = int((~repo.list_refs()['path'].str.endswith('#accompaniment')).sum())  # derived rows don't count
-    page = theme.topbar(pages, f"{n_mixes} mix{'es' if n_mixes != 1 else ''} · {n_refs} ref{'s' if n_refs != 1 else ''}")
+    theme.topbar(tabs, f"{n_mixes} mix{'es' if n_mixes != 1 else ''} · {n_refs} ref{'s' if n_refs != 1 else ''}", inside=screen in nav.INSIDE)
     upkeep.run(repo, cfg, PROJECT_ROOT)  # once per session: bring older mixes and references up to date
     jobs.render_banner()
-    changed = st.session_state.get("_last_page") != page
-    st.session_state["_last_page"] = page
+    changed = st.session_state.get("_last_screen") != screen
+    st.session_state["_last_screen"] = screen
     theme.scroll_to_top(changed)
 
-    if page == "Library":
-        from views import library
+    from views import analyze, compare, consistency, library, references, regret, stuck
 
-        library.render(repo, cfg, PROJECT_ROOT)
-    elif page == "Analyze":
-        from views import analyze
-
-        analyze.render(repo, cfg, PROJECT_ROOT)
-    elif page == "Song":
-        from views import compare
-
-        compare.render(repo, cfg, PROJECT_ROOT)
-    elif page == "Consistency":
-        from views import consistency
-
-        consistency.render(repo, cfg, PROJECT_ROOT)
-    elif page == "References":
-        from views import references
-
-        references.render(repo, cfg, PROJECT_ROOT)
-    elif page == "Regret":
-        from views import regret
-
+    render = {nav.HOME: library, nav.SONG: compare, nav.ADD: analyze, nav.STUCK: stuck, nav.CONSISTENCY: consistency,
+              nav.REFERENCES: references}.get(screen)
+    if render:
+        render.render(repo, cfg, PROJECT_ROOT)
+    else:
         regret.render(repo, cfg)
 
 

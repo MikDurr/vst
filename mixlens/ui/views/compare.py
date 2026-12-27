@@ -4,6 +4,7 @@ from __future__ import annotations
 import pandas as pd
 import streamlit as st
 
+import nav
 import theme
 import widgets
 from mixlens.compare.glossary import ACTIONS, explain, feature_name, format_value, pretty_band, what_it_measures
@@ -14,38 +15,51 @@ from mixlens.pipeline import mix_plan_for, reference_range_key
 from mixlens.compare.balance import build_balance
 from plots import ltas_vs_envelope_figure, space_sheen_scatter
 from views import compare_parts, history, vocal_chain
-from views.analyze import _start_analysis
+from views.analyze import _discover_songs, _start_analysis, _versions, add_version, saved_version, version_menu
 
 VOCALS, INSTRUMENTALS = "Songs with vocals", "Instrumentals"
 
 
 def render(repo, cfg, project_root) -> None:
     versions_df = repo.get_all_versions()
-    if versions_df.empty:
-        theme.page_header("Song", "Everything about one song: what to do next, the numbers behind it, and how it's changed.")
-        theme.callout("<b>No songs yet.</b> Add a mix on the Analyze page and it shows up here.")
-        return
-
-    songs = sorted(versions_df["song_id"].unique())
+    folders = _discover_songs(project_root)
+    songs = sorted(set(versions_df["song_id"]) | set(folders))
+    before = st.session_state.get("cmp_song")
     widgets.follow_current_song("cmp_song", songs)
-    if st.session_state.get("cmp_song") not in songs:
-        st.session_state["cmp_song"] = songs[0]
-    picked = st.session_state["cmp_song"]
-    picked_versions = versions_df[versions_df["song_id"] == picked]
-    n_v = len(picked_versions)
-    theme.page_header(picked, f"{n_v} version{'s' if n_v != 1 else ''}. What to do next, the numbers behind it, and how it's changed.")
-    c1, c2, c3 = st.columns([2, 2, 1.2], vertical_alignment="bottom")
-    song = c1.selectbox("Song", songs, key="cmp_song")
+    song = st.session_state.get("cmp_song")
+    if st.button("← All songs", key="goto_songs", type="tertiary") or song not in songs:
+        nav.go(nav.HOME)
     widgets.set_current_song(song, "cmp_song")
-    song_versions = versions_df[versions_df["song_id"] == song]
-    version_opts = sorted(song_versions["version"].unique(), key=lambda v: int(song_versions[song_versions["version"] == v].iloc[0]["version_id"]))
+    if before not in (None, song):
+        st.session_state.pop("cmp_version", None)   # another song: open on its latest version
+
+    song_versions = versions_df[versions_df["song_id"] == song].sort_values("version_id")
+    analyzed = song_versions["version"].astype(str).tolist()
+    saved = _versions(folders[song]) if song in folders else []
+    version_opts = analyzed + [v for v in saved if v not in analyzed]
+    if not version_opts:
+        theme.page_header(song, "This song has no mixes yet.")
+        if st.button("Add a version", type="primary", key="song_add_first"):
+            add_version(song)
+        return
     if st.session_state.get("cmp_version") not in version_opts:
-        st.session_state["cmp_version"] = version_opts[-1]
-    version = c2.selectbox("Version", version_opts, key="cmp_version")
-    version_id = int(song_versions[song_versions["version"] == version].iloc[0]["version_id"])
-    if c3.button("All songs", key="goto_library", use_container_width=True):
-        st.session_state["nav_target"] = "Library"
-        st.rerun()
+        st.session_state["cmp_version"] = analyzed[-1] if analyzed else version_opts[-1]
+
+    theme.page_header(song, "What to do next, the numbers behind it, and how it's changed.")
+    c1, c_aim, c2, c3, c4 = st.columns([1.5, 2.6, 1.5, 1.9, .7], vertical_alignment="bottom")
+    version = c1.selectbox("Version", version_opts, key="cmp_version",
+                           format_func=lambda v: v if v in analyzed else f"{v} (not analyzed)")
+    if c2.button("Add a version", key="song_add", use_container_width=True):
+        add_version(song)
+    if c3.button("Stuck on this mix?", key="song_stuck", use_container_width=True,
+                 help="Compare your own instrument groups with each other, to find what's crowding the mix."):
+        nav.go(nav.STUCK)
+    with c4.popover("⋯", use_container_width=True, help="Re-analyze or delete this version"):
+        version_menu(repo, cfg, project_root, song, version, version in analyzed)
+    if version not in analyzed:
+        saved_version(repo, cfg, project_root, song, version)
+        return
+    version_id = int(song_versions[song_versions["version"].astype(str) == version].iloc[0]["version_id"])
 
     info = repo.get_song(song) or {}
     style, instrumental = info.get("style") or "", bool(info.get("instrumental"))
@@ -72,7 +86,7 @@ def render(repo, cfg, project_root) -> None:
         options = [everything] + sorted(set(titles.values()))
         target_key = f"cmp_target_{song}"   # per song: aiming one song at a reference says nothing about the next
         widgets.guard(target_key, options)
-        choice = st.selectbox("Aim at", options, key=target_key,
+        choice = c_aim.selectbox("Aim at", options, key=target_key,
                               help="Compare against the whole reference set, or base the arrangement suggestions on one song you're trying to get close to.")
         if choice != everything:
             target = next((i for i, t in titles.items() if t == choice), None)
@@ -227,13 +241,12 @@ def _render_reference_line(repo, song: str, style: str) -> None:
         text = f"None of the references you picked for {song} are measured yet. Measure them on the References page."
     else:
         text = f"No references picked for {song} yet. Pick some from your song bank on the References page."
-    c1, c2 = st.columns([5, 1.2])
+    c1, c2 = st.columns([4, 1.3])
     c1.markdown(f"<div style='padding-top:.45rem'>{text}</div>", unsafe_allow_html=True)
     if c2.button("Change references", key="goto_bank_refs", use_container_width=True):
         st.session_state["ref_song"] = song
         st.session_state["_ref_from_compare"] = True
-        st.session_state["nav_target"] = "References"
-        st.rerun()
+        nav.go(nav.REFERENCES)
 
 
 def _motion_row(label, feature, values, envs):

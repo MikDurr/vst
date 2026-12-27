@@ -346,24 +346,19 @@ def stuck(
     details: bool = typer.Option(False, "--details", help="Show the raw numbers behind each finding"),
 ):
     """Stuck on a mix? Is it one part or everything piling up, and what's the smallest fix (stem-mode-spec.md)."""
-    from mixlens.stems.report import read_settings, render_text, run
+    from mixlens.pipeline import trusted_song_range
+    from mixlens.stems.report import parse_bars, read_settings, render_text, run
 
-    rng = None
-    if bars:
-        a, _dash, b = bars.partition("-")
-        if not a.strip().isdigit() or (b and not b.strip().isdigit()):
-            console.print(f"[red]--bars should look like 61-76, not {bars}[/red]")
-            raise typer.Exit(1)
-        rng = (int(a), int(b or a))
+    try:
+        rng = parse_bars(bars or "")
+    except ValueError as e:
+        console.print(f"[red]{e}[/red]", highlight=False)
+        raise typer.Exit(1)
     cfg = load_config(_config_path_option())
     settings = read_settings(Path(folder))
     envelopes = None
     if settings.song and _db_path().exists():   # the song's reference range, if it has been measured
-        from mixlens.compare.envelope import MIN_REFERENCES, reference_count
-        from mixlens.pipeline import reference_range_key
-        env = Repo(_db_path()).get_envelopes(reference_range_key("", settings.instrumental, song=settings.song))
-        if reference_count(env) >= MIN_REFERENCES:
-            envelopes = env
+        envelopes = trusted_song_range(Repo(_db_path()), settings.song, settings.instrumental)
     try:
         rep = run(folder, cfg, version, rng, envelopes, bpm)
     except (FileNotFoundError, ValueError) as e:

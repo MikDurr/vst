@@ -126,8 +126,8 @@ html, body {{ overflow-x: hidden; }}
 .st-key-topbar label[data-baseweb="radio"] > div:first-child {{ display: none; }}
 .st-key-topbar label[data-baseweb="radio"] p {{ font-size: 1rem; font-weight: 650; color: {TEXT}; margin: 0; }}
 .st-key-topbar label[data-baseweb="radio"]:hover {{ background: rgba(255,255,255,.1); }}
-.st-key-topbar label[data-baseweb="radio"]:has(input:checked) {{ background: {LIME}; }}
-.st-key-topbar label[data-baseweb="radio"]:has(input:checked) p {{ color: {BG_DEEP}; font-weight: 800; }}
+.st-key-topbar label[data-baseweb="radio"]:has(input:checked), .st-key-tabs_inside label[data-baseweb="radio"]:first-of-type {{ background: {LIME}; }}
+.st-key-topbar label[data-baseweb="radio"]:has(input:checked) p, .st-key-tabs_inside label[data-baseweb="radio"]:first-of-type p {{ color: {BG_DEEP}; font-weight: 800; }}
 .st-key-topbar label[data-baseweb="radio"]:has(input:focus-visible) {{ outline: 3px solid {CYAN}; outline-offset: 2px; }}
 
 /* ---- hero ---- */
@@ -313,6 +313,13 @@ hr {{ border-color: var(--line); }}
 .summary-line {{ font-size: 1.15rem; font-weight: 600; color: #fff; margin: .2rem 0 .6rem; }}
 .callout {{ background: rgba(0,0,0,.22); border: 1px solid var(--line); border-radius: 16px; padding: 1rem 1.3rem; margin: .5rem 0 1rem; color: #E3D2F7; }}
 .callout b {{ color: #fff; }}
+[class*="st-key-goto_songs"], [class*="st-key-add_back"], [class*="st-key-bank_btn_back"] {{ margin-bottom: -1.6rem; }}
+[class*="st-key-goto_songs"] button, [class*="st-key-add_back"] button {{ padding-left: 0 !important; }}
+.steps {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 1rem 2rem; margin: 0 0 1.4rem; padding: 0; list-style: none; counter-reset: step; }}
+.steps li {{ counter-increment: step; margin: 0; padding-left: 2.6rem; position: relative; color: #E3D2F7; line-height: 1.5; }}
+.steps li::before {{ content: counter(step); position: absolute; left: 0; top: .1rem; width: 1.8rem; height: 1.8rem; border-radius: 50%;
+  background: {LIME}; color: {BG_DEEP}; font-weight: 800; display: grid; place-items: center; }}
+.steps b {{ color: #fff; display: block; }}
 </style>
 """
 
@@ -329,15 +336,16 @@ def apply() -> None:
     st.markdown(_css(), unsafe_allow_html=True)
 
 
-def topbar(pages: list[str], status: str) -> str:
-    """Brand, page navigation and a status pill. Returns the selected page."""
+def topbar(pages: list[str], status: str, inside: bool = False) -> None:
+    """Brand, the tabs and a status pill. `inside`: a screen within the first tab, which is lit but not selected
+    so that clicking it goes back to the list."""
     with st.container(key="topbar"):
         left, mid, right = st.columns([2.2, 7.4, 1.6], vertical_alignment="center")
         left.markdown(f'<div class="brand">{LOGO}<b>MixLens</b><span>for producers</span></div>', unsafe_allow_html=True)
         with mid:
-            page = st.radio("Page", pages, key="page", horizontal=True, label_visibility="collapsed")
+            with st.container(key="tabs_inside" if inside else "tabs"):
+                st.radio("Page", pages, key="page", horizontal=True, label_visibility="collapsed")
         right.markdown(f'<div class="status-pill"><i></i>{html.escape(status)}</div>', unsafe_allow_html=True)
-    return page
 
 
 _CONFETTI = (
@@ -445,7 +453,9 @@ def scroll_to_top(active: bool = True) -> None:
     after it, which makes Streamlit rebuild the page's tabs and jump back to the first one."""
     import streamlit.components.v1 as components
 
-    script = "const m=window.parent.document.querySelector('[data-testid=stMain]');if(m)m.scrollTo(0,0);" if active else ""
+    # numbered, because a script identical to the last run's isn't run again (two page switches in a row)
+    n = st.session_state["_scrolls"] = st.session_state.get("_scrolls", 0) + int(active)
+    script = f"/*{n}*/const m=window.parent.document.querySelector('[data-testid=stMain]');if(m)m.scrollTo(0,0);" if active else ""
     components.html(f"<script>{script}</script>", height=0)
 
 

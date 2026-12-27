@@ -12,9 +12,11 @@ from pathlib import Path
 
 import numpy as np
 import soundfile as sf
+from scipy.signal import correlate
 
 from mixlens.config import Config
-from mixlens.io.loader import STARTS_MATCH_S, check_alignment, load_wav, stem_start_in_mix
+from mixlens.io.loader import load_wav
+from mixlens.stems.ducking import recover
 
 DRY, FULL, VERB = "dry", "full", "verb"
 REVERB = "reverb"                                   # the reverb's name among the parts
@@ -47,18 +49,23 @@ def db(x: np.ndarray) -> float:
     return float(10.0 * np.log10(np.mean(np.square(x, dtype=np.float64)) + 1e-24)) if x.size else -240.0
 
 
-def find_group_files(folder: str | Path, version: str | None = None) -> tuple[dict[str, Path], str, str]:
-    """{name: path} for one version's bounces, plus its song and version names from the files."""
-    folder = Path(folder)
+def scan_folder(folder: str | Path) -> tuple[dict[str, dict[str, Path]], dict[str, str]]:
+    """({version: {name: path}}, {version: song}) for every group bounce in a folder."""
     found: dict[str, dict[str, Path]] = {}
     songs: dict[str, str] = {}
-    for p in sorted(folder.glob("*.wav")):
+    for p in sorted(p for p in Path(folder).iterdir() if p.suffix.lower() == ".wav"):
         m = NAME_RE.match(p.name)
         if not m or m["name"].lower() in SONG_STEMS:
             continue
         ver = m["version"] or ""
         found.setdefault(ver, {})[m["name"].lower()] = p
         songs[ver] = m["song"] or ""
+    return found, songs
+
+
+def find_group_files(folder: str | Path, version: str | None = None) -> tuple[dict[str, Path], str, str]:
+    """{name: path} for one version's bounces, plus its song and version names from the files."""
+    found, songs = scan_folder(folder) if Path(folder).is_dir() else ({}, {})
     if not found:
         raise FileNotFoundError(f"No group bounces (.wav) in {folder}.")
     if version is None:
@@ -91,6 +98,21 @@ def _stereo(a: np.ndarray) -> np.ndarray:
     return np.repeat(a, 2, axis=0) if a.shape[0] == 1 else a[:2]
 
 
+def _fit(a: np.ndarray, n: int) -> np.ndarray:
+    """Cut or pad with silence at the end to `n` samples."""
+    return a[:, :n] if a.shape[-1] >= n else np.pad(a, ((0, 0), (0, n - a.shape[-1])))
+
+
+def _start_in(part: np.ndarray, whole: np.ndarray, sr: int) -> float | None:
+    """Seconds into `whole` where `part` begins, by matching the audio itself, as `dry` contains every
+    group. None when there's no clear match (the group isn't in there, or sounds different in it)."""
+    step = max(1, sr // 11025)
+    a, b = (x[:, : x.shape[-1] // step * step].mean(axis=0).reshape(-1, step).mean(axis=1) for x in (whole, part))
+    c = np.abs(correlate(a, b, mode="full", method="fft"))
+    i = int(np.argmax(c))
+    return (i - (len(b) - 1)) * step / sr if c[i] > 8.0 * np.sqrt(np.mean(c ** 2)) else None
+
+
 def check_group_set(audio: dict[str, np.ndarray], sr: int, cfg: Config) -> GroupSet:
     """The safety checks, on audio already loaded: lengths and start, the sum check, the reverb."""
     audio = {k: _stereo(v.astype(np.float32)) for k, v in audio.items()}
@@ -98,13 +120,10 @@ def check_group_set(audio: dict[str, np.ndarray], sr: int, cfg: Config) -> Group
     if not groups:
         raise ValueError("Only the whole mix is here. Bounce at least two instrument groups (kick, drums, bass, synths, "
                          "guitars, vocals, ...) alongside `dry`.")
-    n, tol = audio[DRY].shape[-1], int(0.01 * sr)
-    for k in (FULL, VERB):   # a reverb tail past the end of `dry` is fine: nothing in `dry` plays against it
-        if k in audio and audio[k].shape[-1] > n + tol:
-            start = stem_start_in_mix(audio[k], audio[DRY], sr)
-            if start is not None and abs(start) <= STARTS_MATCH_S:
-                audio[k] = audio[k][:, :n]
-    audio = check_alignment(audio, tolerance_samples=tol, sr=sr, base=DRY)
+    # Logic's Bounce and Export end files at different points, so everything is padded or trimmed to where
+    # both `dry` and the longest group still run. Whether they start together is settled by the sum below.
+    as_bounced, n = audio, min(audio[DRY].shape[-1], max(v.shape[-1] for v in groups.values()))
+    audio = {k: _fit(v, n) for k, v in audio.items()}
     dry = audio[DRY]
     groups = {k: audio[k] for k in groups}
     notes: list[str] = []
@@ -112,11 +131,27 @@ def check_group_set(audio: dict[str, np.ndarray], sr: int, cfg: Config) -> Group
     residual = dry - sum(groups.values())
     rel = db(residual) - db(dry)
     warn, stop = cfg.get("stuck.sum_warn_db", -30.0), cfg.get("stuck.sum_stop_db", -15.0)
-    if rel > stop or rel > warn:
+    if rel > stop:   # if a different start point explains it, say which bounce and by how much
+        off = {k: s for k in groups if abs(s := _start_in(as_bounced[k], as_bounced[DRY], sr) or 0.0) > 0.01}
+        if off:
+            raise ValueError("These bounces don't start at the same point as `dry`: "
+                             + ", ".join(f"`{k}` starts {abs(s):.1f} s {'later' if s > 0 else 'earlier'}" for k, s in off.items())
+                             + ". Bounce everything from bar 1, not from where the part comes in. Different end points are fine.")
+    if rel > warn:   # ducking lost by soloing? Use it only if it explains the mismatch, not just some of it
+        ducked, most = recover(groups, dry, sr, cfg.get("stuck.duck_window_ms", 9.0))
+        left = dry - sum(ducked.values())
+        after = db(left) - db(dry)
+        if after <= warn and after <= rel - cfg.get("stuck.duck_min_better_db", 6.0):
+            down = sorted((k for k in most if most[k] >= 1.5), key=lambda k: -most[k])
+            notes.append("Some parts are quieter in `dry` than when bounced alone, which is what ducking does"
+                         + (": " + ", ".join(f"{k} by up to {min(most[k], 40):.0f} dB" for k in down) if down else "")
+                         + ". MixLens worked out that volume change from `dry` and put it back, so these results include it.")
+            groups, residual, rel = ducked, left, after
+    if rel > warn:
         where = _loudest_zone(residual, sr, cfg)
         causes = ("a group is missing (every part playing in `dry` needs to be in exactly one group file), "
                   "the master chain or Ozone was left on for some bounces, a bus compressor reacts differently to one "
-                  "group than to the whole mix, or sidechain ducking didn't trigger while a group was soloed")
+                  "group than to the whole mix, or ducking that is more than a plain volume change (a ducked EQ or multiband) didn't trigger while a group was soloed")
         msg = (f"The groups don't add up to `dry`: what's left over is {rel:.0f} dB against the mix"
                + (f", mostly in the {where}" if where else "") + f". Likely causes: {causes}.")
         if rel > stop:

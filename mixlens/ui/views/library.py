@@ -1,4 +1,4 @@
-"""Library: the home page. Every song at a glance, with where it stands, one click from its page."""
+"""Songs: the home page, and the one place to find, open and add songs. Each card says where that song stands."""
 from __future__ import annotations
 
 import html
@@ -7,11 +7,12 @@ from datetime import datetime
 import streamlit as st
 
 import jobs
+import nav
 import theme
-import widgets
 from mixlens.compare.plan import SAFETY
 from mixlens.compare.recommend import CHECK, FIX
 from mixlens.pipeline import mix_plan_for, reference_range_key
+from views.analyze import NEW_SONG, _discover_songs, _versions
 from views.compare import LABELS, VOCALS, _refs_kind
 
 PER_ROW = 3
@@ -19,43 +20,61 @@ PER_ROW = 3
 
 def render(repo, cfg, project_root) -> None:
     versions = repo.get_all_versions()
-    if versions.empty:
+    folders = _discover_songs(project_root)
+    names = set(versions["song_id"]) | set(folders)
+    if not names:
         theme.page_header("Your songs", "Drop in a mix and give it a name. Everything else is optional and fills itself in.")
         theme.callout("<b>No songs yet.</b> Add your first mix: just the bounced mix and a song name. BPM, sections, vocal stems "
                       "and references can all come later.")
-        if st.button("Add a mix", type="primary", key="lib_add_first"):
-            _go("Analyze")
+        if st.button("Add a song", type="primary", key="lib_add_first"):
+            add_song()
         return
 
-    n = versions["song_id"].nunique()
-    theme.page_header("Your songs", f"{n} song{'s' if n != 1 else ''}. Pick one to see what to do next.")
+    n = len(names)
+    theme.page_header("Your songs", f"{n} song{'s' if n != 1 else ''}. Open one to see what to do next.")
     c1, c2 = st.columns([1, 4], vertical_alignment="center")
-    if c1.button("Add a mix", type="primary", key="lib_add", use_container_width=True):
-        _go("Analyze")
+    if c1.button("Add a song", type="primary", key="lib_add", use_container_width=True):
+        add_song()
     query = c2.text_input("Find a song", key="lib_query", placeholder="Find a song", label_visibility="collapsed")
 
-    latest = versions.sort_values("version_id").groupby("song_id").tail(1)
-    latest = latest.sort_values("analyzed_at", ascending=False)   # most recently worked on first
+    # most recently worked on first; songs that aren't analyzed yet lead, since they're waiting on you
+    latest = versions.sort_values("version_id").groupby("song_id").tail(1).sort_values("analyzed_at", ascending=False)
+    rows = [(name, None) for name in sorted(set(folders) - set(latest["song_id"]))] + [(v["song_id"], v) for _i, v in latest.iterrows()]
     if query:
-        latest = latest[latest["song_id"].str.contains(query, case=False, regex=False)]
-        if latest.empty:
+        rows = [r for r in rows if query.lower() in r[0].lower()]
+        if not rows:
             st.caption("No song matches that.")
             return
-    rows = [latest.iloc[i:i + PER_ROW] for i in range(0, len(latest), PER_ROW)]
-    for chunk in rows:
-        cols = st.columns(PER_ROW)
-        for col, (_i, v) in zip(cols, chunk.iterrows()):
+    for k in range(0, len(rows), PER_ROW):
+        for col, (name, v) in zip(st.columns(PER_ROW), rows[k:k + PER_ROW]):
             with col:
-                _card(repo, cfg, v, versions[versions["song_id"] == v["song_id"]])
+                saved = _versions(folders[name]) if name in folders else []
+                if v is None:
+                    _new_card(name, saved)
+                else:
+                    mine = versions[versions["song_id"] == name]
+                    _card(repo, cfg, v, mine, [x for x in saved if x not in set(mine["version"].astype(str))])
 
 
-def _go(page: str, song: str | None = None) -> None:
-    if song:
-        widgets.set_current_song(song)
-        st.session_state["cmp_song"] = song
-        st.session_state.pop("cmp_version", None)   # open on the latest version
-    st.session_state["nav_target"] = page
-    st.rerun()
+def add_song() -> None:
+    """Open the add form for a new song, clearing what a new version of another song left in it."""
+    if st.session_state.get("up_song_mode") != NEW_SONG:
+        st.session_state.update({"up_song_mode": NEW_SONG, "up_song_name": "", "up_version": "v1", "up_bpm_text": "", "up_instrumental": False})
+    st.session_state.pop("_add_from", None)
+    nav.go(nav.ADD)
+
+
+def _new_card(song: str, saved: list[str]) -> None:
+    """A song whose files are saved but which has no analysis yet."""
+    busy = jobs.is_running("analyze", song)
+    with st.container(key=f"songcard_{song}"):
+        st.markdown(f'<div class="song-card"><div class="top"><h4>{html.escape(song)}</h4>'
+                    f'<span class="chip {"note" if busy else "check"}">{"Analyzing…" if busy else "Not analyzed yet"}</span></div>'
+                    f'<p class="meta">{html.escape(", ".join(saved))}</p>'
+                    f'<p class="head">{"Its results show up here when it&#39;s done." if busy else "Open it to run the analysis."}</p></div>',
+                    unsafe_allow_html=True)
+        if st.button("Open", key=f"lib_open_{song}", type="primary", use_container_width=True):
+            nav.go(nav.SONG, song)
 
 
 def _summary(repo, cfg, song: str, version: str, version_id: int, instrumental: bool) -> dict:
@@ -96,7 +115,7 @@ def _when(stamp) -> str:
     return d.strftime("%-d %b")
 
 
-def _card(repo, cfg, v, song_versions) -> None:
+def _card(repo, cfg, v, song_versions, unanalyzed: list[str]) -> None:
     song, version, version_id = v["song_id"], str(v["version"]), int(v["version_id"])
     info = repo.get_song(song) or {}
     instrumental = bool(info.get("instrumental"))
@@ -107,6 +126,8 @@ def _card(repo, cfg, v, song_versions) -> None:
     chips = []
     if busy:
         chips.append('<span class="chip note">Updating…</span>')
+    elif unanalyzed:
+        chips.append(f'<span class="chip check">{html.escape(unanalyzed[-1])} not analyzed</span>')
     if label and label.get("rating") in LABELS:
         chips.append(f'<span class="chip {"ok" if label["rating"] == "held_up" else "check" if label["rating"] == "neutral" else "fix"}">'
                      f'{html.escape(LABELS[label["rating"]])}</span>')
@@ -140,9 +161,5 @@ def _card(repo, cfg, v, song_versions) -> None:
             f'<div class="counts">{"".join(counts)}</div>{more}{since}</div>',
             unsafe_allow_html=True,
         )
-        b1, b2 = st.columns(2)
-        if b1.button("Open", key=f"lib_open_{song}", type="primary", use_container_width=True):
-            _go("Song", song)
-        if b2.button("New version", key=f"lib_new_{song}", use_container_width=True):
-            st.session_state.update({"up_song_mode": "Add to an existing song", "up_song_pick": song, "_up_last_pick": None})
-            _go("Analyze", song)
+        if st.button("Open", key=f"lib_open_{song}", type="primary", use_container_width=True):
+            nav.go(nav.SONG, song)

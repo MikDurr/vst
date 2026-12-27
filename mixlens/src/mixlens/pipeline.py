@@ -286,6 +286,12 @@ def reference_range_key(style: str, instrumental: bool, refs_have_vocals: bool =
     return style + INSTRUMENTAL_SUFFIX if vocals_removed else style
 
 
+def trusted_song_range(repo: Repo, song: str, instrumental: bool, refs_have_vocals: bool = True) -> dict | None:
+    """The song's reference range, or None when too few of its references are measured to lean on."""
+    env = repo.get_envelopes(reference_range_key("", instrumental, refs_have_vocals, song=song))
+    return env if reference_count(env) >= MIN_REFERENCES else None
+
+
 def recommendations_for(repo: Repo, cfg: Config, version_id: int, range_key: str):
     """(recommendations, deviation results, has a reference range) for one analyzed version."""
     from mixlens.compare.recommend import recommend

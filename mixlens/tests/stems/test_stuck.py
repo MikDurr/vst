@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from mixlens.stems.loader import load_group_set
+from mixlens.stems.loader import check_group_set, load_group_set
 from mixlens.stems.report import NOTHING, read_settings, render_text, run
 
 SR, BARS = 44100, 16
@@ -97,6 +97,53 @@ def test_a_missing_group_stops_with_the_likely_cause(tmp_path, cfg):
     del g["bass"]
     with pytest.raises(ValueError, match=r"don't add up to `dry`.*bass range.*a group is missing"):
         run(bounce(tmp_path, g, dry=dry), cfg)
+
+
+def _group_arrays():
+    g = {k: np.stack([v, v]) for k, v in quiet_band().items()}
+    g["vocals"] = np.stack([noise(300, 3000, 0.03, 9, (6, 9))] * 2)      # only plays in the middle
+    return {**g, "dry": sum(g.values())}
+
+
+@pytest.mark.parametrize("seconds", [3, -1])
+def test_bounces_may_end_at_different_points(cfg, seconds):
+    a = _group_arrays()
+    for k in a:
+        if k != "dry":
+            a[k] = np.pad(a[k], ((0, 0), (0, seconds * SR))) if seconds > 0 else a[k][:, :seconds * SR]
+    a["dry"] = a["dry"] if seconds > 0 else np.pad(a["dry"], ((0, 0), (0, 2 * SR)))
+    gs = check_group_set(a, SR, cfg)
+    assert gs.dry.shape == gs.groups["vocals"].shape == gs.groups["bass"].shape
+
+
+def test_a_different_start_point_still_stops(cfg):
+    a = _group_arrays()
+    a["bass"] = a["bass"][:, 2 * SR:]
+    with pytest.raises(ValueError, match=r"same point as `dry`: `bass` starts 2\.0 s later\. Bounce"):
+        check_group_set(a, SR, cfg)
+
+
+def _ducked():
+    """A band whose bass drops 12 dB on every kick, bounced as groups that don't duck. -> (groups + dry, true bass)"""
+    g = {k: np.stack([v, v]) for k, v in quiet_band().items()}
+    t = np.arange(N) / SR % 0.5
+    g["kick"] = np.stack([0.4 * np.sin(2 * np.pi * 50 * t) * np.exp(-12 * t)] * 2)
+    bass = g["bass"] * 10 ** (-12 * np.minimum(t / 0.004, 1) * np.exp(-t / 0.1) / 20)
+    g["bass"] = g["bass"] * 4
+    return {**g, "dry": sum(v for k, v in g.items() if k != "bass") + bass * 4}, bass * 4
+
+
+def test_ducking_lost_by_soloing_is_put_back(cfg):
+    a, bass = _ducked()
+    gs = check_group_set(a, SR, cfg)
+    assert any("ducking" in n and "bass by up to" in n and "kick by" not in n for n in gs.notes)
+    assert gs.residual_db < -30 and np.std(gs.groups["bass"] - bass) < 0.1 * np.std(bass)
+
+
+def test_ducking_does_not_hide_a_missing_group(cfg):
+    a, _ = _ducked()
+    with pytest.raises(ValueError, match="group is missing"):
+        check_group_set({k: v for k, v in a.items() if k != "kick"}, SR, cfg)
 
 
 def test_full_minus_dry_is_the_reverb(tmp_path, cfg):

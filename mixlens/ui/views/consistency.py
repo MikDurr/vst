@@ -24,7 +24,7 @@ def render(repo, cfg, project_root) -> None:
     versions = repo.get_all_versions()
     songs_all = sorted(versions["song_id"].unique()) if not versions.empty else []
     if len(songs_all) < 2:
-        theme.callout("<b>This needs at least two analyzed songs.</b> Analyze the final version of each song on the Analyze page, "
+        theme.callout("<b>This needs at least two analyzed songs.</b> Add the final version of each song on the Songs page, "
                       "then come back to see whether they hang together.")
         return
 

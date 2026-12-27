@@ -11,6 +11,7 @@ import streamlit as st
 import yaml
 
 import jobs
+import nav
 import theme
 import widgets
 from mixlens.compare.deviation import classify_level
@@ -35,8 +36,7 @@ def render(repo, cfg, project_root) -> None:
         back_to = st.session_state.get("_current_song") or "your song"
         if st.button(f"← Back to {back_to}", key="bank_btn_back"):
             st.session_state.pop("_ref_from_compare", None)
-            st.session_state["nav_target"] = "Song"
-            st.rerun()
+            nav.go(nav.SONG, st.session_state.get("_current_song"))
     song = _song_picker(repo, project_root)
     _render_add(repo, cfg, references_dir, entries, song, project_root)
     if not entries:

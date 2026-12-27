@@ -13,7 +13,7 @@ import yaml
 from mixlens.io.ingest import AUDIO_TYPES
 from mixlens.io.sidecar import load_references_yaml
 
-PERSIST_PREFIXES = ("up_", "ref_", "cmp_", "hist_", "reg_", "con_")
+PERSIST_PREFIXES = ("up_", "ref_", "cmp_", "hist_", "reg_", "con_", "stk_")
 NEW_STYLE = "+ New style…"
 
 
@@ -141,6 +141,13 @@ def reset_source(key: str) -> None:
     st.session_state[f"_{key}_rev"] = st.session_state.get(f"_{key}_rev", 0) + 1  # a new key is a new, empty uploader
 
 
+def folder_picker(key: str, placeholder: str) -> str:
+    """A folder on this Mac, chosen in a dialog or typed."""
+    c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
+    c1.button("Choose folder…", key=f"btn_{key}_choose", on_click=_pick_folder_into, args=(f"{key}_folder",), use_container_width=True)
+    return c2.text_input("Folder path", key=f"{key}_folder", placeholder=placeholder).strip()
+
+
 def file_source(key: str, accept_multiple: bool = True, label: str = "Files") -> dict[str, Callable[[], bytes]]:
     """Files from an upload or from a folder on this Mac, as {name: loader}.
 
@@ -152,9 +159,7 @@ def file_source(key: str, accept_multiple: bool = True, label: str = "Files") ->
         help="Picking a folder is fastest for big bounces and needs no uploading. If dragging files from Finder doesn't work in this window, use it, or open the app in Chrome or Safari.",
     )
     if mode.startswith("Pick"):
-        c1, c2 = st.columns([1, 3], vertical_alignment="bottom")
-        c1.button("Choose folder…", key=f"btn_{key}_choose", on_click=_pick_folder_into, args=(f"{key}_folder",))
-        folder = c2.text_input("Folder path", key=f"{key}_folder", placeholder="/Users/you/Music/bounces/neon-altar")
+        folder = folder_picker(key, "/Users/you/Music/bounces/neon-altar")
         found = audio_files_in(folder) if folder else {}
         if folder and not found:
             st.warning("No audio files in that folder.")
