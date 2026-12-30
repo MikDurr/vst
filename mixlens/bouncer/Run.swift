@@ -29,6 +29,16 @@ func vocalPath(_ strips: [Strip], _ vocals: [Strip]) -> [Strip] {
     grow { s in s.isReturn && path.contains { $0.output == s.bus || $0.sends.contains(s.bus) } }
     return strips.filter(path.contains)
 }
+/// Whether a strip plays into a stack that passes `test`, however deep it sits.
+func isInside(_ s: Strip, _ strips: [Strip], _ test: (Strip) -> Bool) -> Bool {
+    var up = s
+    for _ in strips {
+        guard let stack = strips.first(where: { !$0.bus.isEmpty && $0.bus == up.output }) else { return false }
+        if test(stack) { return true }
+        up = stack
+    }
+    return false
+}
 /// Buses the vocal is only heard through, because its strip is set to No Output and has one send. Muting one would silence it.
 func mainBuses(_ vocals: [Strip]) -> Set<String> { Set(vocals.filter { $0.output == "No Output" && $0.sends.count == 1 }.flatMap(\.sends)) }
 

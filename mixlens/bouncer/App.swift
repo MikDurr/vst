@@ -46,7 +46,11 @@ import SwiftUI
                 if project != self.project || song != self.song { self.picked = [:] }
                 self.song = song; self.strips = strips; self.project = project
                 self.suggestFolder()
-                self.parts = Dictionary(uniqueKeysWithValues: strips.map { ($0.id, Store.part(for: $0)) })
+                // Main and background vocals inside a vocal stack already come with it, so only the top one is ticked.
+                self.parts = Dictionary(uniqueKeysWithValues: strips.map { s in
+                    let p = Store.part(for: s)
+                    return (s.id, p == .vocal && isInside(s, strips) { Store.part(for: $0) == .vocal } ? .other : p)
+                })
                 self.names = Dictionary(uniqueKeysWithValues: sounds(strips).map { ($0.id, Store.name(for: $0.name)) })
             case .failure(let e): self.message = self.why(e)
             }
@@ -98,7 +102,8 @@ import SwiftUI
         guard missing == nil, let folder else { return }
         do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         catch { message = "Couldn't make the folder “\(folder.lastPathComponent)”. Pick another."; return }
-        (mode == .stuck ? returns : choices + returns).forEach { Store.remember($0.name, role($0)) }
+        // A stack inside your vocal isn't remembered as "not vocal": in another song it may be the top one.
+        (mode == .stuck ? returns : choices.filter { !isInside($0, strips) { self.role($0) == .vocal } } + returns).forEach { Store.remember($0.name, role($0)) }
         if mode == .stuck { names.forEach { id, n in Store.remember(strips[id].name, file: n) } } else { Store.wet = wet }
         let parts = roles, wet = mode == .stuck ? [] : wetPlugins
         let song = song, strips = strips, groups = mode == .stuck ? groups : nil

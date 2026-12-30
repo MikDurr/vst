@@ -105,6 +105,7 @@ func selfTest() -> Bool {
                 Strip(id: 7, name: "Stereo Out", isOutput: true)]
     check("the vocal's path is followed both ways", vocalPath(song, [song[1]]).map(\.id) == [1, 2, 3, 4, 5])
     check("tracks inside an open stack aren't parts of their own", sounds(song).map(\.id) == [0, 1])
+    check("a stack inside the vocal is found, however deep", [2, 3].allSatisfy { isInside(song[$0], song) { $0.name == "Vocals" } } && ![0, 1, 4].contains { isInside(song[$0], song) { $0.name == "Vocals" } })
     check("the drums' path is its own", vocalPath(song, [song[0]]).map(\.id) == [0, 6])
     check("the bus the whole vocal runs through can't be muted", mainBuses([song[1]]) == ["Bus 8"] && mainBuses([song[0]]).isEmpty)
 
