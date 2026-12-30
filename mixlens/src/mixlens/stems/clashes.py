@@ -68,7 +68,7 @@ def pair_clashes(sp: Spectra, gs: GroupSet, cfg: Config, bars: tuple[int, int] |
     act = {n: _active(sp.band[n], active_db) for n in groups}
     bar_ids = np.arange(sp.first_bar, sp.last_bar + 1)
     in_bar = [sp.bar_of_frame == b for b in bar_ids]
-    kick_mask = None
+    kick_masks: dict[str, np.ndarray] = {}   # one per kick file, as each hits at its own times
     out = []
     for a, b in combinations(groups, 2):
         kb = (is_kick(a) and is_bass(b)) or (is_kick(b) and is_bass(a))
@@ -79,10 +79,10 @@ def pair_clashes(sp: Spectra, gs: GroupSet, cfg: Config, bars: tuple[int, int] |
         val = 2 * np.minimum(pa, pb) / (pa + pb + EPS) * prom
         both = act[a] & act[b]
         if kb:
-            if kick_mask is None:
-                kick_mask = _after_kicks(gs.groups[a if is_kick(a) else b], gs.sr, val.shape[1], sp.hop_s,
-                                         cfg.get("stuck.kick_window_ms", 100) / 1000.0)
-            both &= kick_mask
+            kick = a if is_kick(a) else b
+            if kick not in kick_masks:
+                kick_masks[kick] = _after_kicks(gs.groups[kick], gs.sr, val.shape[1], sp.hop_s, cfg.get("stuck.kick_window_ms", 100) / 1000.0)
+            both &= kick_masks[kick]
         grid = np.full((len(sp.edges), len(bar_ids)), np.nan)
         for j, m in enumerate(in_bar):
             m = m & both

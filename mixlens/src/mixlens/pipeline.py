@@ -18,6 +18,7 @@ from mixlens.io.loader import audio_hash, load_wav, stems_hash
 from mixlens.features.layers import LayerAnalysis, extract_layers
 from mixlens.features.mixbalance import extract_mix_balance
 from mixlens.features.vocalchain import extract_vocal_chain
+from mixlens.features.vocalsound import return_rows, sound_rows
 from mixlens.io.separate import guitar_piano_array, separate4_array
 from mixlens.io.sidecar import RefEntry, SongInfo, load_song_yaml
 from mixlens.io.stems import StemSet, find_stem_set, load_stem_set
@@ -163,6 +164,7 @@ def analyze_version(
             feature_rows = extract_all(
                 stems, cfg, vocal_demucs=vocal_demucs, inst_demucs=inst_demucs, sections=song.sections
             )
+            feature_rows += _own_vocal_rows(stems, cfg)
         else:
             # Just the mix: everything measured from the separated vocal and instrumental, the
             # same way references are. Only the exact reverb readings need the vocal stems.
@@ -375,6 +377,22 @@ def _plan_one(repo: Repo, cfg: Config, song: str, version_id: int, range_key: st
 
 
 # ---------------------------------------------------------------- vocal chain
+VOCAL_FEATURE = "vc_steady"   # the newest vocal-chain reading: missing means it needs measuring
+
+
+def _missing_vocal_rows(repo: Repo, entity: str, entity_id: int, vocal: np.ndarray, sr: int, cfg: Config) -> list[FeatureRow]:
+    """Everything the vocal chain needs, or only the newest readings when the slower ones are already there."""
+    have = set(repo.get_features(entity=entity, entity_id=entity_id)["feature"])
+    return sound_rows(vocal, sr) if "vc_ltas" in have else extract_vocal_chain(vocal, sr, cfg)
+
+
+def _own_vocal_rows(stems: StemSet, cfg: Config) -> list[FeatureRow]:
+    """The vocal chain read from your own dry and wet files ("_true"), to check the separated vocal's readings
+    against, plus the reverb readings only your own files can give."""
+    own = extract_vocal_chain(stems.vox_dry + stems.vox_wet, stems.sr, cfg)
+    return [FeatureRow(r.feature + "_true", r.value, r.band) for r in own] + return_rows(stems.vox_dry, stems.vox_wet, stems.sr)
+
+
 def add_vocal_chain_to_reference(ref: RefEntry, references_dir: str | Path, cfg: Config, repo: Repo, cache_root: str | Path) -> bool:
     """Measure the vocal chain of an already-measured reference. Quick: the separation is
     cached from when it was measured. Returns False when the audio is missing."""
@@ -388,7 +406,8 @@ def add_vocal_chain_to_reference(ref: RefEntry, references_dir: str | Path, cfg:
     mix, sr = load_wav(audio_path, target_sr=cfg.sample_rate)
     tag = f"ref__{Path(ref.path).stem}__{audio_hash(audio_path)[:8]}"
     split = _demucs_stems(mix, sr, Path(cache_root) / DEMUCS_CACHE_DIRNAME, tag)
-    repo.insert_features("ref", int(row.iloc[0]["ref_id"]), extract_vocal_chain(split["vocals"], sr, cfg))
+    ref_id = int(row.iloc[0]["ref_id"])
+    repo.insert_features("ref", ref_id, _missing_vocal_rows(repo, "ref", ref_id, split["vocals"], sr, cfg))
     return True
 
 
@@ -421,14 +440,19 @@ def add_vocal_chain_to_version(mix_dir: str | Path, version: str, cfg: Config, r
         return False
     stems = load_stem_set(mix_dir, version, target_sr=cfg.sample_rate, instrumental=song.instrumental)
     split = _demucs_stems(stems.mix, stems.sr, Path(cache_root) / DEMUCS_CACHE_DIRNAME, f"{song.song}__{version}__mix")
-    repo.insert_features("version", int(row.iloc[0]["version_id"]), extract_vocal_chain(split["vocals"], stems.sr, cfg))
+    version_id = int(row.iloc[0]["version_id"])
+    rows = _missing_vocal_rows(repo, "version", version_id, split["vocals"], stems.sr, cfg)
+    if stems.has_vocal_stems:
+        rows += _own_vocal_rows(stems, cfg)
+    repo.insert_features("version", version_id, rows)
     return True
 
 
 def vocal_chain_for(repo: Repo, version_id: int, song: str):
     """Your vocal chain against this song's vocal references (its mix references unless you
-    picked different ones), with your 'my style' stages pinned."""
+    picked different ones), and against the sound you're after where you've named one."""
     from mixlens.compare.vocalchain import build_vocal_chain
+    from mixlens.compare.vocalsound import LIBRARY_FEATURES, Sound
 
     feats = repo.get_features(entity="version", entity_id=version_id)
     yours = {(r["feature"], r["band"]): float(r["value"]) for _i, r in feats.iterrows()}
@@ -436,4 +460,5 @@ def vocal_chain_for(repo: Repo, version_id: int, song: str):
     refs = repo.features_for_paths(paths)
     per_ref = [{(r["feature"], r["band"]): float(r["value"]) for _i, r in g.iterrows()} for _rid, g in refs.groupby("entity_id")]
     info = repo.get_song(song) or {}
-    return build_vocal_chain(yours, per_ref, set(repo.vocal_pins()), info.get("bpm"))
+    sound = Sound(repo.vocal_sound(song), repo.reference_values(LIBRARY_FEATURES))
+    return build_vocal_chain(yours, per_ref, set(repo.vocal_pins()), info.get("bpm"), sound)

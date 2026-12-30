@@ -86,7 +86,7 @@ def _summary(repo, cfg, song: str, version: str, version_id: int, instrumental: 
         kind = st.session_state.get(kind_key)
         refs_have_vocals = kind == VOCALS if kind else guessed
     key = (version_id, refs_have_vocals, repo.data_revision(), tuple(repo.get_song_refs(song)), tuple(repo.vocal_ref_paths(song)),
-           tuple(repo.vocal_pins()), instrumental, tuple(sorted(repo.ignored_suggestions(song))))
+           tuple(repo.vocal_pins()), tuple(sorted(repo.vocal_sound(song).items())), instrumental, tuple(sorted(repo.ignored_suggestions(song))))
     cache = st.session_state.setdefault("_lib_cache", {})
     if cache.get(song, (None,))[0] == key:
         return cache[song][1]

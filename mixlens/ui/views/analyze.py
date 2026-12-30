@@ -64,7 +64,10 @@ washes out consonants). Bypassing the master keeps the limiter from smearing tho
 """
 
 LOGIC_HELP = """\
-Logic has no "export a stem" button for this: you mute things and do a normal bounce, four times. Menu names are for
+**Quickest:** the MixLens Bouncer app makes all four for you. Open your song in Logic, pick **Mix analysis** in the app and
+press Start (setup is in the README).
+
+**By hand:** Logic has no "export a stem" button for this, so you mute things and do a normal bounce, four times. Menu names are for
 Logic Pro X / 10.x; always **listen to each bounce** before uploading.
 
 **Instrumental song:** just bounce `mix` (master chain on) and tick "This song is an instrumental". Nothing else needed.

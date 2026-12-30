@@ -15,11 +15,10 @@ import streamlit as st
 
 import jobs
 from mixlens.io.sidecar import load_references_yaml
-from mixlens.pipeline import (ACCOMPANIMENT_TAG, CEILING_FEATURE, add_ceiling_share_to_version, add_vocal_chain_to_reference,
+from mixlens.pipeline import (ACCOMPANIMENT_TAG, CEILING_FEATURE, VOCAL_FEATURE, add_ceiling_share_to_version, add_vocal_chain_to_reference,
                               add_vocal_chain_to_version, analyze_reference, analyze_version)
 
 CURRENT_FEATURE = "layer_presence"   # the newest whole-analysis measurement: missing means out of date
-VOCAL_FEATURE = "vc_ltas"
 
 
 def _has(repo, entity: str, entity_id: int, feature: str) -> bool:

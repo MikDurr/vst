@@ -85,8 +85,9 @@ UNMASTERED_BLURB = ("This mix looks unmastered (quiet, with lots of headroom), s
 # ---------------------------------------------------------------- findings from the other tabs
 # Vocal-chain stages measure the same things as these whole-vocal measurements, like for like
 # against your vocal references; once a stage is measured, it speaks for them.
-VOCAL_COVERS = {"eq": {"vox_harsh", "vox_air_ratio"}, "deess": {"vox_sib"}, "compression": {"vox_crest"},
-                "space": {"vox_tail_level", "vox_tail_decay", "vox_tail_bright"}}
+VOCAL_COVERS = {"eq": {"vox_harsh", "vox_air_ratio", "stem_centroid|vocals"}, "deess": {"vox_sib"}, "compression": {"vox_crest", "vir_iqr", "stem_crest|vocals"},
+                "space": {"vox_tail_level", "vox_tail_decay", "vox_tail_bright", "duck_depth_true", "space_contrast"}, "level": {"vir_med", "stem_level|vocals"},
+                "words": {"csi", "csi_p10"}, "width": {"stem_width|vocals"}}
 VOCAL_TITLES = {
     "tuning": "Vocal tuning is different from your vocal references",
     "eq": "The vocal's tone needs EQ to match your vocal references",
@@ -96,6 +97,7 @@ VOCAL_TITLES = {
     "space": "Vocal reverb and delay are different from your vocal references",
     "width": "Vocal width is different from your vocal references",
     "vocoder": "Vocoder and harmonies are different from your vocal references",
+    "level": "The vocal's level is different from your vocal references",
 }
 
 
@@ -106,18 +108,20 @@ def vocal_items(report) -> tuple[list[Recommendation], set[tuple[str, str]]]:
     if report is None or not report.measured or report.n_refs < 2:
         return [], set()
     items, covered = [], set()
+    moves = {m.key: m for m in report.moves}
     for res in report.stages:
-        if res.verdict == NOT_MEASURED:
+        if res.verdict == NOT_MEASURED and not res.summary:      # with a summary, it was measured and can't be judged fairly
             continue
-        covered |= {(f, "") for f in VOCAL_COVERS.get(res.stage.key, ())}
-        if res.verdict != DIFFERS:
+        covered |= {tuple(f.split("|")) if "|" in f else (f, "") for f in VOCAL_COVERS.get(res.stage.key, ())}
+        if res.verdict != DIFFERS or (moves and res.stage.key not in moves):
             continue
-        ev = "; ".join(f"{m.metric.label}: you {m.fmt(m.yours)}, references {m.fmt(m.lo)} to {m.fmt(m.hi)}"
+        move = moves.get(res.stage.key)
+        ev = "; ".join(f"{m.metric.label}: you {m.fmt(m.yours)}, aim for {m.fmt(m.lo)} to {m.fmt(m.hi)}"
                        for m in res.metrics if m.direction in ("higher", "lower") and m.yours is not None and m.lo is not None)
         why = res.summary + (" (A rough reading: it can be fooled by the mix.)" if res.stage.rough else "")
         ev = ev or ("The curve is on the Vocal chain tab." if res.stage.key == "eq" else "")
-        items.append(Recommendation(CHECK, VOCAL_TITLES.get(res.stage.key, f"Vocal {res.stage.title.lower()}"), why,
-                                    " ".join(res.moves) or "Solo your vocal next to a reference vocal and compare.", ev, VOCAL,
+        items.append(Recommendation(CHECK, f"Vocal: {move.title[0].lower() + move.title[1:]}" if move else VOCAL_TITLES.get(res.stage.key, ""), why,
+                                    " ".join(move.do if move else res.moves) or "Solo your vocal next to a reference vocal and compare.", ev, VOCAL,
                                     feature=f"vocal_stage:{res.stage.key}"))
     return items, covered
 

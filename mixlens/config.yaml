@@ -184,8 +184,20 @@ stuck:
     - {name: air, low: 6000, high: 16000}
   sum_warn_db: -30.0         # dry - sum(groups), against dry
   sum_stop_db: -15.0
+  start_min_gain: 0.5        # a bounce that starts late is found in dry at this share of its volume or more
+  same_file_db: -60.0        # two bounces closer than this are the same audio
+  too_loud_db: 10.0          # a bounce this far over the whole of dry, in a range it plays in, has the wrong volume
+  too_loud_min_share: 0.05   # judged only in ranges holding this much of its energy
   duck_window_ms: 9.0        # how finely lost ducking is worked out from dry
   duck_min_better_db: 6.0    # and used only if it closes the gap by this much
+  # parts that play differently on every bounce are compared by level instead, bar by bar
+  level_warn_db: -15.0       # how far the levels are out, against dry
+  level_stop_db: -10.0
+  missing_over_db: 6.0       # dry this much louder than the files somewhere: a part nobody bounced
+  missing_min_db: -20.0      # and at least this loud against dry
+  # a file is background sounds, not a part, when every word in its name is one of these
+  background_words: [background, bg, misc, sfx, fx, noise, white, pink, sound, sounds, effects, ambience, foley, vinyl, crackle]
+  background_most_bars: 0.5  # say so when they're culprit_share of a range in this many of the bars
   no_reverb_db: -40.0        # full - dry quieter than this against full: no reverb found
   culprit_share: 0.6
   buildup_n_eff: 3.0
@@ -202,3 +214,21 @@ stuck:
   active_db: 40.0            # a part plays in a frame within this many dB of its loud frames
   kick_window_ms: 100
   max_findings: 3
+  rides:                     # the vocal against its own usual distance from the music, never against references
+    vocal_words: [vocal, vocals, vox, voice, vocoder, bgv, bgvs]   # a group with one of these in its name is a vocal
+    block_bars: 4
+    min_active_s: 2.0        # skip blocks with less vocal than this
+    active_lu: 20.0          # the vocal counts within this of its loudest moment, so breaths don't
+    music_lu: 25.0           # and the music within this of its loud moments, so a cappella spots don't
+    mid_hz: [300, 5000]      # the second reading, so a big sub or bright hats don't look like a vocal problem
+    quiet_part_db: 6.0       # a vocal this far under its own usual level is a quieter part, not a drift
+    tolerance_db: 1.5        # a drift smaller than this is left alone
+    mid_min_db: 1.0          # and the second reading has to agree by this much
+    strength: 0.75           # how much of the drift to take out, so sections still feel different
+    max_db: 3.0
+    join_db: 1.0             # neighbouring blocks this close in amount become one ride
+    far_off_db: 4.0          # drifts over this get a note, as the ride won't cover them
+    agree_db: 1.0            # high confidence: the two readings this close,
+    steady_db: 5.0           # and the level inside the block this steady
+    jumpy_db: 8.0            # over this, even out the phrases first
+    max_shown: 6

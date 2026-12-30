@@ -56,6 +56,48 @@ Reference tracks (12-20 per style, full songs, untouched) go under
 `references/{style}/` and get registered in `references/references.yaml` —
 see `mixlens ref add`.
 
+## MixLens Bouncer
+
+A small Mac app that bounces everything MixLens needs from the song open in Logic, one file after the other, so you can
+walk away. Build and install it with `bouncer/build.sh` (needs Xcode); it lands in `~/Applications`. It works by pressing
+Logic's own buttons, so macOS asks for Accessibility permission once, and the mouse and keyboard have to be left alone
+while it runs.
+
+1. Close your stacks in Logic, open the app and pick a mode: **Mix analysis** or **Stuck?**.
+2. Press **Read my Mixer**, then fill in what that mode asks for (below).
+3. Choose an empty folder and press Start. Stay for the first half minute: the first time for each song it asks whether the
+   length is right, and every run it asks you to pick that folder once in Logic's save window. Then you can walk away.
+
+It says how long the run should take before you start, and what's left while it runs. That comes from how long a file took
+last time, so the first estimate for a song is a guess (about 2 minutes a file).
+
+**Mix analysis** makes four files. Tick the vocal, then whatever adds its reverb and delay: a bus, a plugin, or both. To
+pick a plugin on a track inside a stack, open that stack in Logic and read again.
+
+| File | How it's bounced |
+|---|---|
+| `mix` | Everything as it is, solos off |
+| `inst` | Vocal muted, plugins on Stereo Out bypassed |
+| `vox_dry` | Vocal soloed, its reverb and delay muted or bypassed, Stereo Out bypassed |
+| `vox_full` | The same with the reverb and delay on. MixLens subtracts `vox_dry` from it to get `vox_wet` |
+
+**Stuck?** makes one file for every stack and loose track, for the Stuck? page, all with Stereo Out bypassed. Check the
+file names (two parts with the same name share a file; noise and one-off sounds go in `background`) and tick the reverb and delay buses.
+
+| File | How it's bounced |
+|---|---|
+| `full` | Everything, with the reverb and delay buses on. Skipped if you ticked none |
+| `dry` | Everything, with those buses muted |
+| one per part | That part soloed, those buses muted. Parts you've muted in Logic are skipped |
+
+The app doesn't change where tracks are sent. If you set the vocal to No Output to bounce its reverb by hand, set it back to
+Stereo Out first, or the dry vocal is missing from the files; the app warns you when it sees this.
+
+Mutes, solos and bypasses are put back at the end, after an error and after Stop; if the app is cut off, it offers to do
+it next time. It never replaces a file, and it checks the finished files for silence and for two with the same audio.
+A solo on a track inside a closed stack isn't seen, so clear those first. Built against Logic 13.0: after a Logic update,
+`open -n ~/Applications/"MixLens Bouncer.app" --args --look FILE` writes down what it can still read.
+
 ## Instrumental songs
 
 Tick **"This song is an instrumental"** when uploading (or set `instrumental: true` in `song.yaml`). Then:
@@ -120,7 +162,7 @@ opens a Streamlit app with these pages (Regret appears once you've labeled a ver
 |---|---|
 | Songs | Home: every song as a card with its first fix, how many fixes and ideas are open, peak status and what changed since the last version. Add a song here, or open one |
 | Songs → a song | One song's page: pick a version, add a new one, re-analyze or delete. Overview leads with the mix plan, which gathers every tab's findings in working order (safety, arrangement, balance, vocal chain, tone, space and depth, dynamics). Tabs: Arrangement, Vocal chain, Instruments, Space & depth, Tone, History (trends across versions and a two-version diff), All numbers |
-| Stuck? | For when something sounds crowded and you can't tell why. Point it at a folder of instrument-group bounces and it says whether it's one part, a buildup or two parts clashing, with the smallest fix. Same analysis as `mixlens stuck FOLDER` |
+| Stuck? | For when something sounds crowded and you can't tell why. Point it at a folder of instrument-group bounces and it says whether it's one part, a buildup or two parts clashing, with the smallest fix. White noise and one-off sounds go in `background.wav`, which is never judged. Same analysis as `mixlens stuck FOLDER`, which also lists vocal rides (below) |
 | Consistency | Your finished songs side by side: what should match across a project (loudness, tone, width, vocal treatment, balance) and what should differ (tempo, energy shape, instrumentation, groove, harmony) |
 | References | One tagged song bank. Each song ticks its own references; tags are only for searching. Measure, edit, delete, odd-one-out check per song |
 | Regret | Label a version held_up/neutral/regret, and once you have 5+ of each, the effect-size ranking |
@@ -144,16 +186,44 @@ use another hi-hat layer", with the bars, the numbers and how many references ba
 
 ## Vocal chain
 
-A song's **Vocal chain** tab lays your lead vocal against your vocal references stage by stage, in chain order: tuning
-(how hard and how fast it snaps to notes), EQ (with concrete cut/boost moves), compression, de-essing, saturation,
-reverb and delay (including delay repeats and their note value), width, and vocoder/harmony stacks. Both your vocal and
-the references' are separated out of the full mix by the same model, so they compare like for like.
+A song's **Vocal chain** tab starts from the vocal you're after and works out the few moves that get you there.
 
-- Each song's vocal references default to its mix references; pick different ones in the tab.
-- **My style** pins stages that are your sound (hard tuning and vocoder by default): shown, never flagged.
-- Measured automatically in the background (a few seconds per song, since separations are cached).
-- Stages that differ also land in the mix plan's Vocal chain stage, standing in for the older whole-vocal
-  measurements of the same things so nothing is said twice.
+- **The vocal you're after**: five dials for vocoder, place in the mix, reverb, tuning and width. They start at heavy,
+  understated, drenched and hard-tuned, with width following your references. Set them once; any song can differ.
+  "Heavy" means more than two thirds of your own measured references.
+- **Do these first**: up to three moves, in chain order, each with what to do and what to listen for. They keep the
+  sound you picked and fix what it usually costs: words lost in the vocoder, quiet turning into buried, and reverb that
+  is boomy, has no pre-delay, or sits on top of the words.
+- **Every stage**: tuning, EQ, compression, de-essing, saturation, reverb and delay, width, vocoder, level and clear
+  words. Stages without a dial are compared with your vocal references, which you can pick separately from the song's
+  mix references. Any of those can be left alone for good.
+- References' vocals are separated from their mixes. Yours is read that way and from your own dry and wet files, and
+  nothing is flagged unless both agree. Separation strips reverb, so reverb is read only from your own files.
+- The vocoder reading is rough: it measures how still the pitch holds, and singers differ. It can't read plugin
+  settings, pick a preset or judge a performance.
+- Measured automatically in the background. The moves also land in the mix plan's Vocal chain stage.
+
+## Vocal rides
+
+The **Stuck?** page and `mixlens stuck FOLDER` also list where the vocal drifts from its own usual distance to the music, and how many dB to
+move it back. It's only compared with itself in this song, never with references, so a tucked-in vocal stays tucked in.
+
+- The vocal is every bounce with `vocal`, `vocals`, `vox`, `voice`, `vocoder`, `bgv` or `bgvs` in its name. The music is everything else.
+- **Only want rides?** Three files are enough: `vocals.wav`, `music.wav` (everything else) and `dry.wav`. Not `inst.wav`,
+  which stuck mode ignores. The clash checks are skipped, as they need the music in separate groups.
+- Keep the master chain off. A limiter changes the levels being measured.
+- Quieter vocal parts are left alone, a ride never goes over 3 dB, and a ride up waits when a clash could be the cause.
+- On the page, type the bars where the vocal sits best, or click **This is on purpose** on a ride. Both are saved in
+  the song's `song.yaml`, where you can also set them by hand:
+
+```yaml
+vocal_rides:
+  target_bars: [13, 28]        # where the vocal sits best; without it, the song's own usual distance
+  leave_alone: [[89, 108]]     # drifts on purpose
+  vocal_groups: [vocals, chops]
+```
+
+The thresholds are in `config.yaml` under `stuck.rides`.
 
 ## Consistency
 

@@ -3,13 +3,16 @@ digital mute test (each part removed from the summed audio, so phase between par
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from mixlens.config import Config
 from mixlens.dsp.bands import third_octave_edges
 from mixlens.io.loader import to_mono
-from mixlens.stems.loader import GroupSet
+
+if TYPE_CHECKING:
+    from mixlens.stems.loader import GroupSet
 
 EPS = 1e-20
 CULPRIT, BUILDUP, PAIR, MIXED = "culprit", "buildup", "pair", "mixed"
@@ -60,9 +63,18 @@ class ZoneResult:
     notes: list[str] = field(default_factory=list)
 
 
-def _matrix(freqs: np.ndarray, ranges) -> np.ndarray:
+def range_matrix(freqs: np.ndarray, ranges) -> np.ndarray:
     """(ranges, bins) 0/1 matrix summing STFT bins into each frequency range."""
     return np.stack([((freqs >= lo) & (freqs < hi)).astype(np.float32) for lo, hi in ranges])
+
+
+def zone_power(audio: np.ndarray, sr: int, cfg: Config) -> np.ndarray:
+    """One sound's power per zone and frame, on the same frames as `compute_spectra`."""
+    import librosa
+
+    n_fft, hop = cfg.get("stft.tonal.n_fft", 4096), cfg.get("stft.tonal.hop", 1024)
+    mz = range_matrix(librosa.fft_frequencies(sr=sr, n_fft=n_fft), [(z["low"], z["high"]) for z in cfg.get("stuck.zones")])
+    return mz @ (np.abs(librosa.stft(to_mono(audio).astype(np.float32), n_fft=n_fft, hop_length=hop, window="hann")) ** 2)
 
 
 def compute_spectra(gs: GroupSet, cfg: Config, bpm: float, beats_per_bar: int = 4, first_bar: int = 1) -> Spectra:
@@ -74,7 +86,7 @@ def compute_spectra(gs: GroupSet, cfg: Config, bpm: float, beats_per_bar: int = 
     edges = third_octave_edges(cfg.get("ltas.low_hz", 31.5), cfg.get("ltas.high_hz", 16000.0))
     zones = list(cfg.get("stuck.zones"))
     freqs = librosa.fft_frequencies(sr=gs.sr, n_fft=n_fft)
-    mb, mz = _matrix(freqs, [(lo, hi) for lo, _c, hi in edges]), _matrix(freqs, [(z["low"], z["high"]) for z in zones])
+    mb, mz = range_matrix(freqs, [(lo, hi) for lo, _c, hi in edges]), range_matrix(freqs, [(z["low"], z["high"]) for z in zones])
     stft = lambda a: librosa.stft(to_mono(a).astype(np.float32), n_fft=n_fft, hop_length=hop, window="hann")
 
     parts = gs.parts

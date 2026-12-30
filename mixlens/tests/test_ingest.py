@@ -99,6 +99,18 @@ def test_derive_wet_recovers_the_returns():
     assert np.max(np.abs(got - wet)) < 1e-4
 
 
+def test_derive_wet_keeps_a_reverb_tail_that_outlasts_the_dry_vocal():
+    """Logic's Include Audio Tail makes vox_full longer than vox_dry."""
+    from mixlens.io.ingest import derive_wet
+
+    dry, wet = _synth()
+    end = len(dry) - 44100
+    dry[end:] = 0
+    out, _ = derive_wet(_stereo_wav(dry + wet), _stereo_wav(dry[:end]))
+    got, _ = sf.read(io.BytesIO(out), dtype="float64", always_2d=True)
+    assert len(got) == len(dry) and np.max(np.abs(got - wet)) < 1e-4
+
+
 def test_derive_wet_rejects_misaligned_and_mismatched_bounces():
     from mixlens.io.ingest import derive_wet
 

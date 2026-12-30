@@ -186,6 +186,9 @@ def derive_wet(full_bytes: bytes, dry_bytes: bytes, max_offset_ms: float = 0.0) 
         full = np.repeat(full, ch, axis=1) if full.shape[1] == 1 else full
         dry = np.repeat(dry, ch, axis=1) if dry.shape[1] == 1 else dry
 
+    # Logic's "Include Audio Tail" makes vox_full longer by the reverb's tail; vox_dry is silent there.
+    if len(full) > len(dry):
+        dry = np.pad(dry, ((0, len(full) - len(dry)), (0, 0)))
     tol = int(0.01 * sr_f)
     if abs(len(full) - len(dry)) > tol:
         raise ValueError(

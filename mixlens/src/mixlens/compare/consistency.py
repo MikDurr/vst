@@ -56,7 +56,7 @@ ASPECTS: tuple[Aspect, ...] = (
            "Adjust the widest layers (pads, synths, backing vocals), or the master's stereo width."),
     Aspect("vocal_level", "Vocal level", MATCH, ((("vir_med", ""), 1.0),), "LU", "louder in the vocal", "lower in the vocal",
            "Ride the lead vocal fader or bus to sit like the other songs."),
-    Aspect("vocal_space", "Vocal reverb", MATCH, ((("vox_tail_level", ""), 2.5),), "dB", "wetter on the vocal", "drier on the vocal",
+    Aspect("vocal_space", "Vocal reverb", MATCH, ((("vc_wet", ""), 2.5),), "dB", "wetter on the vocal", "drier on the vocal",
            "Set the vocal reverb and delay returns to match the other songs."),
     Aspect("kick_bass", "Kick versus bass", MATCH, ((("kick_bass_ratio", ""), 3.0),), "dB", "more kick-led in the low end",
            "more bass-led in the low end", "Rebalance kick against bass below 100 Hz."),

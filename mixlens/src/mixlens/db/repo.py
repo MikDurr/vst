@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 from mixlens.compare.envelope import Envelope, build_envelopes, drop_thin
+from mixlens.compare.vocalsound import DEFAULT_SOUND
 from mixlens.checks.peaks import CheckResult
 from mixlens.types import FeatureRow
 
@@ -327,6 +328,13 @@ class Repo:
              f"WHERE r.path IN ({','.join('?' * len(paths))})")
         return self._read_sql(q, tuple(paths))
 
+    def reference_values(self, features: list[str]) -> dict[str, list[float]]:
+        """{feature: its value in every measured reference} (full mixes), to say what's a lot and what's a little."""
+        df = self._read_sql(f"SELECT f.feature, f.value FROM features f JOIN refs r ON f.entity='ref' AND f.entity_id=r.ref_id "
+                            f"WHERE r.path NOT LIKE '%#accompaniment' AND f.band='' AND f.feature IN ({','.join('?' * len(features))})",
+                            tuple(features))
+        return {f: g["value"].tolist() for f, g in df.groupby("feature")}
+
     # Per-song and app-wide preferences (song_id '*'), stored as JSON.
     def get_pref(self, song_id: str, key: str, default=None):
         with self.cursor() as cur:
@@ -365,9 +373,12 @@ class Repo:
                 self.set_pref(scope, IGNORED, current)
 
     def vocal_pins(self) -> list[str]:
-        """Vocal-chain stages that are 'my style' across all songs. Hard tuning and vocoder by
-        default: that's the sound you go for."""
-        return self.get_pref("*", "vocal_pins", ["tuning", "vocoder"])
+        """Vocal-chain stages that are never flagged, in any song."""
+        return self.get_pref("*", "vocal_pins", [])
+
+    def vocal_sound(self, song_id: str) -> dict[str, str]:
+        """The vocal you're after, per dial: this song's own settings, or your usual ones."""
+        return {**DEFAULT_SOUND, **self.get_pref("*", "vocal_sound", {}), **self.get_pref(song_id, "vocal_sound", {})}
 
     def get_song_refs(self, song_id: str) -> list[str]:
         df = self._read_sql("SELECT path FROM song_refs WHERE song_id=? ORDER BY path", (song_id,))

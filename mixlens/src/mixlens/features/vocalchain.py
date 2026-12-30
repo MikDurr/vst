@@ -12,6 +12,7 @@ reflects:
 - saturation vc_grit (how noise-like/dense the 2-8 kHz harmonics are) -- rough
 - delay      vc_delay_ms, vc_delay_level (repeats heard after phrases end) -- rough
 - width      vc_width (side vs mid of the vocal: doubles, wideners)
+- wetness    vc_wet, and vc_steady for how synth-like the pitch is: see `vocalsound`
 - vocoder    vc_chordal (how chord-like the vocal is: vocoders and stacked harmonies) -- rough
 """
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import numpy as np
 
 from mixlens.config import Config
+from mixlens.features.vocalsound import sound_rows
 from mixlens.types import FeatureRow
 
 EPS = 1e-12
@@ -241,6 +243,6 @@ def extract_vocal_chain(vocal: np.ndarray, sr: int, cfg: Config | None = None) -
         return []  # no vocal to speak of
     rows: list[FeatureRow] = []
     for step in (lambda: tuning(mono, sr), lambda: tone_and_dynamics(mono, sr), lambda: width(v, sr),
-                 lambda: delay(mono, sr), lambda: chordal(mono, sr)):
+                 lambda: delay(mono, sr), lambda: chordal(mono, sr), lambda: sound_rows(v, sr)):
         rows += step()
     return rows

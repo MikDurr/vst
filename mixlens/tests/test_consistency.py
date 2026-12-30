@@ -10,7 +10,7 @@ ELEMENTS = ("bass", "guitar", "hats", "kick", "other", "perc", "piano", "vocals"
 def song(lufs=-8.0, plr=9.0, top=15.0, vocal=-4.0, tempo=120.0, lift=3.0, hats=3.0, layers=None, seed=0):
     rng = np.random.default_rng(seed)
     v = {("lufs_i", ""): lufs, ("plr", ""): plr, ("presence_ratio", ""): -5.0, ("vir_med", ""): vocal,
-         ("vox_tail_level", ""): -2.0, ("kick_bass_ratio", ""): 0.0, ("stem_level", "drums"): -7.0,
+         ("vc_wet", ""): -2.0, ("kick_bass_ratio", ""): 0.0, ("stem_level", "drums"): -7.0,
          ("side_mid", "mid"): -5.0, ("side_mid", "high"): -6.0,
          ("ltas", "50.1Hz"): 30.0, ("ltas", "10000.0Hz"): top, ("ltas", "1000.0Hz"): 0.0,
          ("arr_tempo", ""): tempo, ("arr_lift", "loud"): lift, ("arr_growth", "loud"): 0.5, ("arr_first_lift", ""): 30.0,

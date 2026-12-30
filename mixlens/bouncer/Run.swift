@@ -1,0 +1,179 @@
+// What to bounce and in which order. Knows nothing about Logic's windows, so it can be tested on a pretend Mixer.
+import Foundation
+
+enum Kind: String, Codable { case mute, solo, bypass, bounce }
+
+/// One button on one Mixer strip.
+struct Control: Equatable, Codable {
+    let strip: Int, stripName: String, kind: Kind, nth: Int
+    var what: String { "\(kind.rawValue) on \(stripName)" }
+}
+
+struct Strip: Identifiable, Equatable {
+    let id: Int, name: String
+    var canMute = true, canSolo = true, isOutput = false, isStack = false
+    var plugins: [String] = [], sends: [String] = []
+    var bus = ""                // the bus it listens to: stacks and reverb returns have one, tracks don't
+    var output = ""             // "Stereo Out", "Bus 7" or "No Output"
+    var isReturn: Bool { !bus.isEmpty && !isStack && !isOutput }
+    func control(_ kind: Kind, _ nth: Int = 0) -> Control { Control(strip: id, stripName: name, kind: kind, nth: nth) }
+}
+
+/// Where the vocal goes: the tracks that feed it, the strips themselves, then every bus they reach.
+func vocalPath(_ strips: [Strip], _ vocals: [Strip]) -> [Strip] {
+    var path = vocals
+    func grow(_ joins: (Strip) -> Bool) {
+        while case let new = strips.filter({ s in !s.isOutput && !path.contains(s) && joins(s) }), !new.isEmpty { path += new }
+    }
+    grow { s in path.contains { !$0.bus.isEmpty && $0.bus == s.output } }
+    grow { s in s.isReturn && path.contains { $0.output == s.bus || $0.sends.contains(s.bus) } }
+    return strips.filter(path.contains)
+}
+/// Buses the vocal is only heard through, because its strip is set to No Output and has one send. Muting one would silence it.
+func mainBuses(_ vocals: [Strip]) -> Set<String> { Set(vocals.filter { $0.output == "No Output" && $0.sends.count == 1 }.flatMap(\.sends)) }
+
+/// What a strip is to the vocal. A shared return stays on in `inst`, as the instruments use it too.
+enum Part: String, CaseIterable, Codable {
+    case other, vocal, effect, shared
+}
+
+/// The Mixer and bounce window, real or pretend.
+protocol Desk: AnyObject {
+    var strips: [Strip] { get }
+    func isOn(_ c: Control) throws -> Bool
+    func toggle(_ c: Control) throws
+    func bounce(_ file: String) throws
+}
+
+/// What the files are for: the Analyze page's four, or one per part for the Stuck? page.
+enum Mode: String, CaseIterable { case analysis, stuck }
+
+let fourFiles = ["mix", "inst", "vox_dry", "vox_full"]
+
+/// One Stuck file: every strip given the same file name.
+struct PartFile: Equatable { let name: String, strips: [Strip] }
+
+/// Every strip that makes its own sound, once: what sits inside an open stack is already in the stack.
+func sounds(_ strips: [Strip]) -> [Strip] {
+    var stacks = Set(strips.filter(\.isStack).map(\.bus)).subtracting([""])
+    while case let deeper = Set(strips.filter { stacks.contains($0.output) }.map(\.bus)).subtracting(stacks).subtracting([""]), !deeper.isEmpty { stacks.formUnion(deeper) }
+    return strips.filter { $0.canMute && $0.canSolo && !$0.isOutput && !$0.isReturn && !stacks.contains($0.output) }
+}
+/// A name MixLens can read: it splits names at "__", and lower case keeps "Kick" and "kick" in one file.
+func fileName(_ s: String) -> String {
+    let safe = s.lowercased().replacing(#/[\/:\\]/#, with: "-").replacing(#/_{2,}/#, with: "_")
+    return String(safe.prefix(60)).trimmingCharacters(in: CharacterSet(charactersIn: " ._"))
+}
+func grouped(_ strips: [Strip], _ names: [Int: String]) -> [PartFile] {
+    var order: [String] = [], found: [String: [Strip]] = [:]
+    for s in strips {
+        let n = fileName(names[s.id] ?? s.name)
+        if found[n] == nil { order.append(n) }
+        found[n, default: []].append(s)
+    }
+    return order.map { PartFile(name: $0, strips: found[$0]!) }
+}
+/// What stops these groups from being bounced, or nil. MixLens gives the taken names another meaning.
+func groupProblem(_ groups: [PartFile]) -> String? {
+    if let g = groups.first(where: { $0.name.isEmpty }) { return "Give \(g.strips[0].name) a file name." }
+    if let g = groups.first(where: { (fourFiles + ["dry", "full", "verb", "vox_wet"]).contains($0.name) }) { return "“\(g.name)” is taken. Give \(g.strips[0].name) another file name." }
+    return groups.count < 2 ? "Stuck mode compares parts, so it needs at least two files." : nil
+}
+func stuckFiles(_ groups: [PartFile], reverb: Bool) -> [String] { (reverb ? ["full"] : []) + ["dry"] + groups.map(\.name) }
+
+/// Seconds left, from how long one file takes. The current file never counts as less than nothing.
+func timeLeft(each: Double, files: Int, elapsed: Double) -> Double { max(0, each * Double(files) - min(elapsed, each)) }
+func inWords(_ seconds: Double) -> String {
+    let m = Int((seconds / 60).rounded())
+    return m < 2 ? "about a minute" : m < 60 ? "about \(m) min" : "about \(m / 60) h" + (m % 60 > 0 ? " \(m % 60) min" : "")
+}
+
+final class Run {
+    struct Touched: Codable, Equatable { let control: Control, was: Bool }
+
+    let desk: Desk, parts: [Int: Part], wet: [Control]       // wet: bypass buttons of reverb and delay plugins
+    let groups: [PartFile]?                                     // Stuck mode's files, or nil for the four analysis files
+    var onFile: (String, Bool) -> Void = { _, _ in }        // file name, finished?
+    var onSkip: (String) -> Void = { _ in }
+    private(set) var finished: [String] = []
+    var onTouched: ([Touched]) -> Void = { _ in }           // saved to disk, so a crash can still be undone
+    private(set) var touched: [Touched] = [] { didSet { onTouched(touched) } }
+
+    init(desk: Desk, parts: [Int: Part], wet: [Control] = [], groups: [PartFile]? = nil, touched: [Touched] = []) {
+        self.desk = desk; self.parts = parts; self.wet = wet; self.groups = groups; self.touched = touched
+    }
+
+    /// Turn a button on or off, remembering how it was at the start.
+    private func set(_ c: Control, _ on: Bool, remember: Bool = true) throws {
+        let was = try desk.isOn(c)
+        if was == on { return }
+        if remember && !touched.contains(where: { $0.control == c }) { touched.append(Touched(control: c, was: was)) }
+        try desk.toggle(c)
+        _ = try wait("\(c.what) to change", 5) { (try? desk.isOn(c)) == on ? true : nil }
+    }
+
+    private func strips(_ wanted: Part...) -> [Strip] { desk.strips.filter { wanted.contains(parts[$0.id] ?? .other) } }
+    private func solo(_ strips: [Strip], _ on: Bool) throws { for s in strips { try set(s.control(.solo), on) } }
+    private func file(_ name: String) throws { onFile(name, false); try desk.bounce(name); finished.append(name); onFile(name, true) }
+
+    /// Mute strips and bypass plugins, do the work, then put those back. Only call it with nothing soloed: a solo
+    /// makes Logic show the other strips as muted.
+    private func without(_ muted: [Strip], _ bypassed: [Control] = [], _ work: () throws -> Void) throws {
+        let off = muted.map { $0.control(.mute) } + bypassed
+        for c in off { try set(c, true) }
+        try work()
+        for t in touched where off.contains(t.control) { try set(t.control, t.was) }
+    }
+
+    /// mix with the master chain; inst, vox_dry and vox_full without it.
+    private func analysis() throws {
+        try file("mix")
+        try masterOff()
+        try without(strips(.vocal, .effect)) { try file("inst") }
+        try without(strips(.effect, .shared), wet) { try solo(strips(.vocal), true); try file("vox_dry"); try solo(strips(.vocal), false) }
+        try solo(strips(.vocal), true)
+        try file("vox_full")
+    }
+    /// All without the master chain: full with the reverb returns on, then dry and each group alone with them off.
+    private func stuck(_ groups: [PartFile]) throws {
+        let returns = strips(.effect, .shared)
+        // A part you've muted isn't in the mix, so it gets no file.
+        let playing = try groups.map { g in PartFile(name: g.name, strips: try g.strips.filter { !(try desk.isOn($0.control(.mute))) }) }
+        for g in playing where g.strips.isEmpty { onSkip(g.name) }
+        try masterOff()
+        if !returns.isEmpty { try file("full") }
+        try without(returns) {
+            try file("dry")
+            for g in playing where !g.strips.isEmpty { try solo(g.strips, true); try file(g.name); try solo(g.strips, false) }
+        }
+    }
+    private func masterOff() throws { for s in desk.strips where s.isOutput { for n in 0..<s.plugins.count { try set(s.control(.bypass, n), true) } } }
+
+    /// Bounce every file. The Mixer is put back whatever happens.
+    func start() throws {
+        do {
+            for s in desk.strips where s.canSolo { try set(s.control(.solo), false) }
+            if let groups { try stuck(groups) } else { try analysis() }
+        } catch {
+            let left = putBack()
+            guard !left.isEmpty else { throw error }
+            throw Stop(why: "\((error as? Stop)?.why ?? "\(error)") \(Run.byHand(left))")
+        }
+        let left = putBack()
+        if !left.isEmpty { throw Stop(why: "The files are done, but the Mixer isn't fully back. \(Run.byHand(left))") }
+    }
+
+    /// Undo every change: our solos off first, then mutes and plugins, then your own solos. Returns what couldn't be undone.
+    func putBack() -> [Touched] {
+        let stopped = stopPressed.isSet
+        stopPressed.isSet = false
+        defer { stopPressed.isSet = stopped }
+        func turn(_ t: Touched) -> Int { t.control.kind != .solo ? 1 : t.was ? 2 : 0 }
+        touched = touched.sorted { turn($0) < turn($1) }.filter { t in (try? set(t.control, t.was, remember: false)) == nil }
+        return touched
+    }
+
+    static func byHand(_ left: [Touched]) -> String {
+        "Set these by hand: " + left.map { "\($0.control.what) was \($0.was ? "on" : "off")" }.joined(separator: ", ") + "."
+    }
+}

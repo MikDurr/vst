@@ -345,7 +345,7 @@ def stuck(
     bpm: float = typer.Option(None, "--bpm", help="Tempo, when song.yaml doesn't have it"),
     details: bool = typer.Option(False, "--details", help="Show the raw numbers behind each finding"),
 ):
-    """Stuck on a mix? Is it one part or everything piling up, and what's the smallest fix (stem-mode-spec.md)."""
+    """Stuck on a mix? Is it one part or everything piling up, what's the smallest fix, and where does the vocal drift?"""
     from mixlens.pipeline import trusted_song_range
     from mixlens.stems.report import parse_bars, read_settings, render_text, run
 

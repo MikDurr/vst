@@ -11,6 +11,7 @@ dependencies = [
     "pyloudnorm>=0.1.1",
     "demucs>=4.0",
     "torch>=2.1",
+    "torchaudio>=2.1,<2.9",  # demucs saves its stems with it, and 2.9 needs torchcodec for that
     "pandas>=2.0",
     "pyyaml>=6.0",
     "typer>=0.12",

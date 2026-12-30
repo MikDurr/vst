@@ -4,8 +4,11 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from mixlens.stems.background import is_background
+from mixlens.stems.clashes import pair_clashes
 from mixlens.stems.loader import check_group_set, load_group_set
 from mixlens.stems.report import NOTHING, read_settings, render_text, run
+from mixlens.stems.zones import compute_spectra
 
 SR, BARS = 44100, 16
 N = SR * BARS
@@ -91,11 +94,19 @@ def test_kick_and_bass_get_ducking_not_eq(tmp_path, cfg):
     assert found and "Duck the bass" in found[0].fix.text and found[0].fix.cut == ["bass"]
 
 
+def test_strings_and_brass_are_judged_like_any_other_part(tmp_path, cfg):
+    """And "brass" is never taken for the bass, which would turn a plain clash into a ducking tip."""
+    g = {**quiet_band(), "strings": noise(300, 600, 0.12, 40), "brass": noise(300, 600, 0.12, 41)}
+    rep = run(bounce(tmp_path, g), cfg)
+    f = next(f for f in rep.findings if {"strings", "brass"} <= set(f.groups))
+    assert set(f.fix.cut) <= {"strings", "brass"} and "Duck" not in f.fix.text
+
+
 def test_a_missing_group_stops_with_the_likely_cause(tmp_path, cfg):
     g = quiet_band()
     dry = sum(g.values())
     del g["bass"]
-    with pytest.raises(ValueError, match=r"don't add up to `dry`.*bass range.*a group is missing"):
+    with pytest.raises(ValueError, match=r"part is missing.*a low part around .* in bars 1-16"):
         run(bounce(tmp_path, g, dry=dry), cfg)
 
 
@@ -123,6 +134,42 @@ def test_a_different_start_point_still_stops(cfg):
         check_group_set(a, SR, cfg)
 
 
+def test_a_short_late_start_is_given_in_milliseconds(cfg):
+    a = _group_arrays()
+    a["bass"] = a["bass"][:, int(0.03 * SR):]
+    with pytest.raises(ValueError, match="`bass` starts 30 ms later"):
+        check_group_set(a, SR, cfg)
+
+
+def test_a_chance_match_is_not_a_late_start(cfg):
+    """A part that plays differently on every bounce only lines up with a sliver of itself in `dry`, 30 ms off."""
+    a = _group_arrays()
+    shifted = np.pad(a["bass"], ((0, 0), (int(0.03 * SR), 0)))[:, :a["bass"].shape[1]]
+    a["dry"] = a["dry"] - a["bass"] + 0.1 * shifted
+    a["bass"] = a["bass"] * 2          # enough left over to stop on
+    with pytest.raises(ValueError) as e:
+        check_group_set(a, SR, cfg)
+    assert "same point" not in str(e.value)
+
+
+def test_a_copied_file_and_a_wrong_volume_are_both_named(cfg):
+    a = _group_arrays()
+    names = [k for k in a if k != "dry" and k != "full"]
+    a[names[0]], a["background"] = a[names[1]].copy(), noise(100, 3000, 1.0, 77)[None, :].repeat(2, axis=0) * 5
+    with pytest.raises(ValueError) as e:
+        check_group_set(a, SR, cfg)
+    assert "are the same audio" in str(e.value) and "`background` is much louder in its own file" in str(e.value)
+    assert "same point" not in str(e.value) and str(e.value).count("much louder") == 1
+
+
+def test_files_that_do_not_match_are_named(cfg):
+    """One part with its automation missing: the others cancel out exactly, so only that one needs bouncing again."""
+    a = _group_arrays()
+    a["bass"] = a["bass"] * np.where(np.arange(a["bass"].shape[1]) // SR % 2, 3.0, 0.3)
+    with pytest.raises(ValueError, match="don't match it are `bass`; the rest are fine"):
+        check_group_set(a, SR, cfg)
+
+
 def _ducked():
     """A band whose bass drops 12 dB on every kick, bounced as groups that don't duck. -> (groups + dry, true bass)"""
     g = {k: np.stack([v, v]) for k, v in quiet_band().items()}
@@ -142,7 +189,7 @@ def test_ducking_lost_by_soloing_is_put_back(cfg):
 
 def test_ducking_does_not_hide_a_missing_group(cfg):
     a, _ = _ducked()
-    with pytest.raises(ValueError, match="group is missing"):
+    with pytest.raises(ValueError, match="part is missing"):
         check_group_set({k: v for k, v in a.items() if k != "kick"}, SR, cfg)
 
 
@@ -185,3 +232,87 @@ def test_sections_come_from_bars_or_the_apps_seconds(tmp_path):
     assert read_settings(tmp_path).sections == {"verse": (1, 8), "chorus": (9, 16)}
     (tmp_path / "song.yaml").write_text("song: T\nbpm: 120\nsections: {verse: [0.0, 16.0], chorus: [16.0, 32.0]}\n")
     assert read_settings(tmp_path).sections == {"verse": (1, 8), "chorus": (9, 16)}
+
+
+def test_background_sounds_are_known_by_name(cfg):
+    assert all(is_background(n, cfg) for n in ("background", "misc", "white_noise", "SFX 2"))
+    assert not any(is_background(n, cfg) for n in ("background_vocals", "bg_vox", "noise_synth", "drums", "12"))
+
+
+def test_background_sounds_are_never_blamed(tmp_path, cfg):
+    """Loud noise on top of the drums and a ding in bars 9-10: neither is a finding, and a real culprit still is."""
+    g = quiet_band()
+    ding = noise(1900, 2100, 0.3, 50, (9, 10))
+    rep = run(bounce(tmp_path, {**g, "background": noise(6000, 16000, 0.04, 51) + ding}), cfg)
+    assert rep.findings == [] and rep.background == ["background"] and "background" not in rep.groups
+    g["guitars"] = g["guitars"] + noise(270, 330, 0.12, 5, (9, 12))
+    rep = run(bounce(tmp_path, {**g, "background": noise(6000, 16000, 0.04, 51) + ding}), cfg)
+    assert [f.fix.cut for f in rep.findings] == [["guitars"]]
+
+
+def _with_noise(parts, level=0.02):
+    """`parts` with a noise generator: the noise in `dry` isn't the noise in its own bounce."""
+    here, there = (np.stack([noise(30, 20000, level, s)] * 2) for s in (60, 61))
+    return {**parts, "noise": here, "dry": parts["dry"] + there}, there
+
+
+def test_noise_that_differs_in_every_bounce_still_adds_up(cfg):
+    a, there = _with_noise(_group_arrays())
+    gs = check_group_set(a, SR, cfg)
+    assert gs.residual_db < -30 and "noise" not in gs.groups and not any("add up" in n for n in gs.notes)
+    assert np.std(gs.background - there) < 1e-3 * np.std(there)      # taken from `dry`, so it's the real one
+
+
+def test_noise_does_not_hide_a_missing_group(cfg):
+    a, _ = _with_noise(_group_arrays())
+    with pytest.raises(ValueError, match="part is missing"):
+        check_group_set({k: v for k, v in a.items() if k != "bass"}, SR, cfg)
+
+
+def test_ducking_is_put_back_under_noise_too(cfg):
+    ducked, bass = _ducked()
+    gs = check_group_set(_with_noise(ducked, 0.01)[0], SR, cfg)
+    assert any("bass by up to" in n and "noise by" not in n for n in gs.notes)
+    assert np.std(gs.groups["bass"] - bass) < 0.2 * np.std(bass)
+
+
+def test_noise_louder_than_every_part_gets_a_heads_up(tmp_path, cfg):
+    rep = run(bounce(tmp_path, {**quiet_band(), "noise": noise(6000, 16000, 0.12, 52)}), cfg)
+    assert rep.findings == [] and any("louder than all the parts together in the air range" in n for n in rep.notes)
+
+
+def _humanized(skip=()):
+    """Synths and guitars that play differently on every bounce, so what's in `dry` isn't what's in their files."""
+    g = quiet_band()
+    again = {"guitars": noise(700, 1500, 0.05, 72), "synths": noise(2500, 5000, 0.05, 73)}
+    sub = 0.1 * np.sin(2 * np.pi * 65.4 * np.arange(N) / SR) * (noise(1, 9000, 1, 1, (5, 12)) != 0)
+    dry = sum({**g, **again, "sub": sub}.values())
+    return {k: np.stack([v, v]) for k, v in {**g, "sub": sub, "dry": dry}.items() if k not in skip}
+
+
+def test_parts_that_differ_in_every_bounce_are_compared_by_level(cfg):
+    a = _humanized()
+    gs = check_group_set({**a, "full": a["dry"]}, SR, cfg, bar_s=1.0)
+    assert any(n.startswith("Guitars and synths play a little differently") and "they match" in n for n in gs.notes)
+    assert gs.verb is None and any("as `verb`" in n for n in gs.notes)     # full - dry would be the synths, not reverb
+
+
+def test_a_missing_part_is_named_by_range_note_and_bars(cfg):
+    a = _humanized(skip=("sub",))
+    with pytest.raises(ValueError, match=r"is missing.*low part around 65 Hz \(C\), in bars 5-12, that's in none"):
+        check_group_set(a, SR, cfg, bar_s=1.0)
+    with pytest.raises(ValueError, match=r"at 0:04-0:12, that's"):         # no tempo: times instead
+        check_group_set(a, SR, cfg)
+
+
+def test_each_kick_file_is_timed_by_its_own_hits(tmp_path, cfg):
+    """The bass collides with the second kick only, which hits where the first one is silent."""
+    t = np.arange(int(0.2 * SR)) / SR
+    thump, one, two = np.sin(2 * np.pi * 80 * t) * np.exp(-t / 0.08), np.zeros(N), np.zeros(N)
+    for i in range(BARS * 2):
+        s = int(i * SR / 2)
+        (one if i < 16 else two)[s: s + len(t)] += 0.4 * thump
+    g = {**quiet_band(), "kick": one, "sub_kick": two, "bass": noise(65, 100, 0.2, 30, (9, 16))}
+    gs = load_group_set(bounce(tmp_path, g), cfg)
+    found = [c for c in pair_clashes(compute_spectra(gs, cfg, 240), gs, cfg) if c.kick_bass]
+    assert found and all({c.a, c.b} == {"sub_kick", "bass"} and c.first >= 9 for c in found)

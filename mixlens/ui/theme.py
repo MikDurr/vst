@@ -212,6 +212,11 @@ h1, h2, h3, h4, h5, .hero {{ scroll-margin-top: 90px; }}
                   background: {LIME}; border: 4px solid {BG_DEEP}; box-shadow: 0 4px 10px rgba(0,0,0,.45); transition: left .6s var(--ease); }}
 .gauge .ends {{ display: flex; justify-content: space-between; margin-top: .55rem; font-size: .85rem; font-weight: 700; color: #D8C3F0; }}
 .dyn ul {{ margin: .9rem 0 .2rem 1.1rem; padding: 0; color: #E3D2F7; }} .dyn li {{ margin: .2rem 0; font-size: .98rem; }}
+.dial .bar {{ position: relative; height: 12px; border-radius: 999px; background: rgba(255,255,255,.14); margin-top: .9rem; }}
+.dial .bar i {{ position: absolute; top: 0; height: 100%; border-radius: 999px; background: {CYAN}; }}
+[data-testid="stButtonGroup"] button {{ border-radius: 999px !important; margin-right: .4rem; }}
+.dial .marker {{ position: absolute; top: -5px; width: 22px; height: 22px; margin-left: -11px; border-radius: 50%; background: {LIME}; border: 4px solid {BG_DEEP}; }}
+.dial .ends {{ display: flex; justify-content: space-between; margin-top: .4rem; font-size: .82rem; color: #D8C3F0; }} .dial .ends b {{ color: #fff; }}
 .dyn .try {{ color: {LIME}; font-weight: 700; margin: .9rem 0 0; font-size: 1.04rem; }}
 .dyn .basis {{ font-size: .88rem; color: #CDB4EA; margin-top: .6rem; }}
 /* ---- alerts ---- */
