@@ -79,7 +79,7 @@ Logic Pro X / 10.x; always **listen to each bounce** before uploading.
    (the reverb/delay/chorus aux tracks your vocal sends feed), and **everything else**.
 3. Bounce with **File → Bounce → Project or Section** (Cmd-B): PCM, WAV, **24-bit**, sample rate matching your
    project, **Normalize: Off**, **Include Audio Tail: On**.
-4. Use **mute**, not solo. Logic can keep an aux audible when you solo the track feeding it, so muting is more predictable.
+4. Use **mute**, not solo, except for `vox_wet`. Logic can keep an aux audible when you solo the track feeding it, so muting is more predictable.
 
 **The bounces**
 
@@ -88,16 +88,16 @@ Logic Pro X / 10.x; always **listen to each bounce** before uploading.
 | `mix` | Mute nothing, master chain **on**. A normal final bounce. |
 | `inst` | Mute all vocal tracks **and** all vocal FX returns. Bypass the plug-ins on **Stereo Out**. |
 | `vox_dry` | Mute everything that isn't a vocal track, and mute the vocal FX returns. Bypass Stereo Out plug-ins. |
-| `vox_full` | Mute everything that isn't a vocal track, **leave the vocal FX returns on**. Bypass Stereo Out plug-ins. |
+| `vox_wet` | See below. |
 
-**`vox_wet`: easiest route.** Upload `vox_full` and `vox_dry`, leave `vox_wet` empty, and MixLens computes
-`vox_wet = vox_full - vox_dry`. This only cancels cleanly if the bounces are sample-aligned and the vocal processing
-is identical in both (reverbs with random modulation leave a small residual). MixLens refuses misaligned files and
-warns if the result looks wrong.
+**`vox_wet`: bounce it directly (best).** Solo only the vocal FX returns, bypass Stereo Out plug-ins and bounce. Logic keeps
+feeding a soloed return, so you hear the reverb without the vocal. If other instruments use the same return, mute them too.
 
-**`vox_wet`: bounce it directly.** Mute the non-vocal tracks and keep the vocal FX returns on. Right-click each vocal
-send level and choose **Pre Fader**, then pull the vocal tracks' own faders to -∞ so the sends keep feeding the
-reverb while the dry vocal is silent. Bypass Stereo Out plug-ins and bounce.
+**`vox_wet`: if the reverb is a plug-in on the vocal itself.** Bypass it for `vox_dry`, then bounce the same thing again with it
+on as `vox_full`. Upload both, leave `vox_wet` empty, and
+MixLens computes `vox_wet = vox_full - vox_dry`. The vocal has to sound the same in both: a chorus, doubler or vocoder that
+moves at random doesn't cancel, and makes the reverb look much too loud. MixLens refuses misaligned files, but can't always
+tell when this happens.
 
 **Check before uploading**
 - `vox_dry` has no reverb tails. `vox_wet` has no dry words. `inst` has no vocal.

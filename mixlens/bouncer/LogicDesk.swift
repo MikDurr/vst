@@ -30,6 +30,11 @@ final class LogicDesk: Desk {
     /// Logic's windows, or nil while it's too busy to answer. Tooltips count as windows to macOS, but have no title or contents.
     private func windows() -> [AXUIElement]? { (attr(app, kAXWindowsAttribute) as? [AXUIElement])?.filter { !title($0).isEmpty || !children($0).isEmpty } }
 
+    /// Where a song's project is saved, or nil if it never was.
+    func project(of song: String) -> URL? {
+        (windows() ?? []).filter { title($0).hasPrefix(song + " - ") }.lazy.compactMap { URL(string: text($0, kAXDocumentAttribute)) }.first { $0.isFileURL && $0.pathExtension == "logicx" }
+    }
+
     // MARK: the Mixer
 
     /// Open the Mixer as big as the screen allows, in Tracks view: closed stacks, loose tracks and the buses they feed.
@@ -211,6 +216,10 @@ final class LogicDesk: Desk {
     /// Check Logic's bounce settings. You're asked once per song; later bounces must match what you agreed to.
     private func agree(_ window: AXUIElement) throws {
         func settings() -> String { ["AXCheckBox", "AXPopUpButton", "AXSlider"].map { values(window, $0).joined(separator: ",") }.joined(separator: "|") }
+        // Logic greys the format out when its sound device has one channel, and then every file would be mono.
+        if find(window, { role($0) == "AXPopUpButton" && value($0) == "Split" && !isTrue($0, kAXEnabledAttribute) }).first != nil {
+            throw Stop(why: "Logic would bounce in mono, because the sound device it's using has only one channel. Bluetooth headphones do that while their microphone is on. In System Settings > Sound > Input, pick another microphone, or unplug or switch off the headphones. Then try again.")
+        }
         while settings() != agreed {
             let ticked = find(window) { role($0) == "AXCheckBox" }.enumerated().filter { value($0.element) == "1" }.map { label($0.element) }
             let wrong = Self.problems(ticked: ticked, menus: values(window, "AXPopUpButton"))

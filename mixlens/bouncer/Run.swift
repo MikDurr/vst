@@ -48,7 +48,13 @@ protocol Desk: AnyObject {
 /// What the files are for: the Analyze page's four, or one per part for the Stuck? page.
 enum Mode: String, CaseIterable { case analysis, stuck }
 
-let fourFiles = ["mix", "inst", "vox_dry", "vox_full"]
+/// The reverb is bounced on its own (vox_wet) when it's all on buses. A plugin on the vocal itself can't be soloed, so then
+/// MixLens has to subtract vox_dry from vox_full, which only works if the vocal sounds the same in every bounce.
+func fourFiles(_ parts: [Int: Part], _ wet: [Control]) -> [String] {
+    let buses = parts.filter { [.effect, .shared].contains($0.value) }
+    return ["mix", "inst", "vox_dry", !buses.isEmpty && wet.allSatisfy { buses[$0.strip] != nil } ? "vox_wet" : "vox_full"]
+}
+let analysisNames = ["mix", "inst", "vox_dry", "vox_full", "vox_wet"]
 
 /// One Stuck file: every strip given the same file name.
 struct PartFile: Equatable { let name: String, strips: [Strip] }
@@ -76,10 +82,18 @@ func grouped(_ strips: [Strip], _ names: [Int: String]) -> [PartFile] {
 /// What stops these groups from being bounced, or nil. MixLens gives the taken names another meaning.
 func groupProblem(_ groups: [PartFile]) -> String? {
     if let g = groups.first(where: { $0.name.isEmpty }) { return "Give \(g.strips[0].name) a file name." }
-    if let g = groups.first(where: { (fourFiles + ["dry", "full", "verb", "vox_wet"]).contains($0.name) }) { return "“\(g.name)” is taken. Give \(g.strips[0].name) another file name." }
+    if let g = groups.first(where: { (analysisNames + ["dry", "full", "verb"]).contains($0.name) }) { return "“\(g.name)” is taken. Give \(g.strips[0].name) another file name." }
     return groups.count < 2 ? "Stuck mode compares parts, so it needs at least two files." : nil
 }
 func stuckFiles(_ groups: [PartFile], reverb: Bool) -> [String] { (reverb ? ["full"] : []) + ["dry"] + groups.map(\.name) }
+
+/// Where to save: a folder next to the Logic project, named after it. If it already has files in it, the next free number.
+func freeFolder(beside project: URL, _ mode: Mode) -> URL {
+    let name = project.deletingPathExtension().lastPathComponent + (mode == .stuck ? " stuck" : " bounces"), files = FileManager.default
+    return (1...).lazy.map { project.deletingLastPathComponent().appendingPathComponent($0 == 1 ? name : "\(name) \($0)", isDirectory: true) }.first {
+        !files.fileExists(atPath: $0.path) || (try? files.contentsOfDirectory(atPath: $0.path))?.allSatisfy { $0.hasPrefix(".") } == true
+    }!
+}
 
 /// Seconds left, from how long one file takes. The current file never counts as less than nothing.
 func timeLeft(each: Double, files: Int, elapsed: Double) -> Double { max(0, each * Double(files) - min(elapsed, each)) }
@@ -125,14 +139,16 @@ final class Run {
         for t in touched where off.contains(t.control) { try set(t.control, t.was) }
     }
 
-    /// mix with the master chain; inst, vox_dry and vox_full without it.
+    /// mix with the master chain; inst, vox_dry and vox_wet or vox_full without it.
     private func analysis() throws {
         try file("mix")
         try masterOff()
         try without(strips(.vocal, .effect)) { try file("inst") }
         try without(strips(.effect, .shared), wet) { try solo(strips(.vocal), true); try file("vox_dry"); try solo(strips(.vocal), false) }
-        try solo(strips(.vocal), true)
-        try file("vox_full")
+        guard fourFiles(parts, wet).contains("vox_wet") else { try solo(strips(.vocal), true); return try file("vox_full") }
+        // Logic keeps feeding a soloed bus from every track that sends to it, so the instruments are muted as well.
+        let path = vocalPath(desk.strips, strips(.vocal)), others = sounds(desk.strips).filter { (parts[$0.id] ?? .other) == .other && !path.contains($0) }
+        try without(strips(.shared).isEmpty ? [] : others) { try solo(strips(.effect, .shared), true); try file("vox_wet"); try solo(strips(.effect, .shared), false) }
     }
     /// All without the master chain: full with the reverb returns on, then dry and each group alone with them off.
     private func stuck(_ groups: [PartFile]) throws {

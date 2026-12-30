@@ -65,8 +65,10 @@ while it runs.
 
 1. Close your stacks in Logic, open the app and pick a mode: **Mix analysis** or **Stuck?**.
 2. Press **Read my Mixer**, then fill in what that mode asks for (below).
-3. Choose an empty folder and press Start. Stay for the first half minute: the first time for each song it asks whether the
-   length is right, and every run it asks you to pick that folder once in Logic's save window. Then you can walk away.
+3. Check the folder and press Start. It suggests a new one next to your Logic project, like `My song bounces` or `My song stuck`
+   (with a number if that one already has files in it), and makes it when you start. **Choose…** picks another.
+4. Stay for the first half minute: the first time for each song it asks whether the length is right, and every run it asks
+   you to pick that folder once in Logic's save window. Then you can walk away.
 
 It says how long the run should take before you start, and what's left while it runs. That comes from how long a file took
 last time, so the first estimate for a song is a guess (about 2 minutes a file).
@@ -79,7 +81,11 @@ pick a plugin on a track inside a stack, open that stack in Logic and read again
 | `mix` | Everything as it is, solos off |
 | `inst` | Vocal muted, plugins on Stereo Out bypassed |
 | `vox_dry` | Vocal soloed, its reverb and delay muted or bypassed, Stereo Out bypassed |
-| `vox_full` | The same with the reverb and delay on. MixLens subtracts `vox_dry` from it to get `vox_wet` |
+| `vox_wet` | Only the reverb and delay buses soloed, Stereo Out bypassed. If one is shared, the instruments are muted too |
+
+If a reverb or delay is a plugin on the vocal itself, it can't be soloed, so the last file is `vox_full` instead: the vocal
+with everything on. MixLens subtracts `vox_dry` from it, which only works if the vocal sounds the same in every bounce. A
+chorus, doubler or vocoder that moves at random makes the reverb look much too loud, so put the reverb on a bus then.
 
 **Stuck?** makes one file for every stack and loose track, for the Stuck? page, all with Stereo Out bypassed. Check the
 file names (two parts with the same name share a file; noise and one-off sounds go in `background`) and tick the reverb and delay buses.

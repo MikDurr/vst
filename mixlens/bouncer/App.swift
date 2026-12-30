@@ -12,8 +12,9 @@ import SwiftUI
     @Published var song = ""
     @Published var parts: [Int: Part] = [:]
     @Published var wet: Set<String> = Store.wet      // reverb and delay plugins, as "strip / plugin"
-    @Published var mode = Store.mode { didSet { Store.mode = mode; folder = Store.folder(mode) } }
-    @Published var folder: URL? = Store.folder(Store.mode)
+    @Published var mode = Store.mode { didSet { Store.mode = mode; suggestFolder() } }
+    @Published var folder: URL?
+    private var project: URL?, picked: [Mode: URL] = [:]      // folders you chose yourself, for this song
     @Published var names: [Int: String] = [:]        // Stuck mode's file names, by strip
     @Published var order: [String] = []              // this run's files
     @Published var left = ""                         // "about 9 min", while running
@@ -37,18 +38,24 @@ import SwiftUI
 
     func readMixer() {
         busy = true; message = ""
-        work({ let d = try LogicDesk(); defer { d.close() }; try d.open(); return (d.song, d.strips) }) { r in
+        work({ let d = try LogicDesk(); defer { d.close() }; try d.open(); return (d.song, d.strips, d.project(of: d.song)) }) { r in
             self.busy = false
             NSApp.activate(ignoringOtherApps: true)
             switch r {
-            case .success(let (song, strips)):
-                self.song = song; self.strips = strips
+            case .success(let (song, strips, project)):
+                if project != self.project || song != self.song { self.picked = [:] }
+                self.song = song; self.strips = strips; self.project = project
+                self.suggestFolder()
                 self.parts = Dictionary(uniqueKeysWithValues: strips.map { ($0.id, Store.part(for: $0)) })
                 self.names = Dictionary(uniqueKeysWithValues: sounds(strips).map { ($0.id, Store.name(for: $0.name)) })
             case .failure(let e): self.message = self.why(e)
             }
         }
     }
+
+    /// The folder you picked for this song, or else a new one next to its project.
+    func suggestFolder() { folder = picked[mode] ?? project.map { freeFolder(beside: $0, mode) } }
+    func pick(_ u: URL) { picked[mode] = u; folder = u }
 
     @Published var showLoose = false
     /// Stacks, plus loose tracks when you ask for them or the song has no stacks.
@@ -63,33 +70,37 @@ import SwiftUI
     /// Buses that can be muted for the dry files, so not one a part is only heard through.
     var returns: [Strip] { (mode == .stuck ? strips : path).filter { $0.isReturn && !mainBuses(heard).contains($0.bus) } }
     var groups: [PartFile] { grouped(sounds(strips), names) }
-    var planned: [String] { mode == .stuck ? stuckFiles(groups, reverb: returns.contains { role($0) != .other }) : fourFiles }
+    var planned: [String] { mode == .stuck ? stuckFiles(groups, reverb: returns.contains { role($0) != .other }) : fourFiles(roles, wetPlugins) }
     /// How long it should take, from how long a file took last time.
     var estimate: String { "\(planned.count) files, \(inWords(timeLeft(each: Store.pace(song), files: planned.count, elapsed: 0)))" + (Store.knowsPace(song) ? "" : " (a guess until it has bounced this song once)") }
     struct Plugin: Identifiable { let id: String, name: String, strip: String, control: Control }
     var plugins: [Plugin] {
         path.flatMap { s in s.plugins.indices.map { Plugin(id: "\(s.name) / \(s.plugins[$0])", name: s.plugins[$0], strip: s.name, control: s.control(.bypass, $0)) } }
     }
+    private var wetPlugins: [Control] { plugins.filter { wet.contains($0.id) }.map(\.control) }
+    private var roles: [Int: Part] { Dictionary(uniqueKeysWithValues: strips.map { ($0.id, role($0)) }) }
     private func role(_ s: Strip) -> Part { choices.contains(s) || returns.contains(s) ? parts[s.id] ?? .other : .other }
 
     /// Why Start can't be pressed yet, or nil when it can.
     var missing: String? {
         if mode == .stuck { if let why = groupProblem(groups) { return why } } else if vocals.isEmpty { return "Tick your vocal." }
         guard let folder else { return "Pick a folder to save in." }
-        guard FileManager.default.fileExists(atPath: folder.path) else { return "That folder is gone. Pick another." }
+        if picked[mode] != nil && !FileManager.default.fileExists(atPath: folder.path) { return "That folder is gone. Pick another." }
         // Stuck mode reads every sound in the folder as a part, so nothing else can be in there.
         if mode == .stuck, let all = try? FileManager.default.contentsOfDirectory(atPath: folder.path), all.contains(where: { $0.lowercased().hasSuffix(".wav") }) {
             return "\(folder.lastPathComponent) already has sounds in it. Pick an empty folder."
         }
-        let there = fourFiles.filter { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0 + ".wav").path) }
+        let there = analysisNames.filter { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0 + ".wav").path) }
         return there.isEmpty ? nil : "\(folder.lastPathComponent) already has \(there.joined(separator: ", ")). Pick an empty folder."
     }
 
     func start() {
         guard missing == nil, let folder else { return }
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        catch { message = "Couldn't make the folder “\(folder.lastPathComponent)”. Pick another."; return }
         (mode == .stuck ? returns : choices + returns).forEach { Store.remember($0.name, role($0)) }
         if mode == .stuck { names.forEach { id, n in Store.remember(strips[id].name, file: n) } } else { Store.wet = wet }
-        let parts = Dictionary(uniqueKeysWithValues: strips.map { ($0.id, role($0)) }), wet = mode == .stuck ? [] : plugins.filter { self.wet.contains($0.id) }.map(\.control)
+        let parts = roles, wet = mode == .stuck ? [] : wetPlugins
         let song = song, strips = strips, groups = mode == .stuck ? groups : nil
         order = planned; spent = []; fileStart = nil; left = inWords(timeLeft(each: Store.pace(song), files: order.count, elapsed: 0))
         screen = .running; message = ""; problems = []; unfinished = nil
@@ -112,6 +123,7 @@ import SwiftUI
             return AudioCheck.problems(in: folder, files: run.finished, hasEffects: !wet.isEmpty || parts.values.contains { $0 == .effect || $0 == .shared })
         }) { r in
             ProcessInfo.processInfo.endActivity(awake)
+            if self.picked[self.mode] == nil { rmdir(folder.path) }        // only works on an empty folder, so when no file was made
             self.question = nil; self.unfinished = Store.touched; self.screen = .done
             if !self.spent.isEmpty { Store.setPace(song, self.each) }
             switch r {
@@ -183,9 +195,6 @@ enum Store {
         get { d.string(forKey: "mode").flatMap(Mode.init) ?? .analysis }
         set { d.set(newValue.rawValue, forKey: "mode") }
     }
-    private static func folderKey(_ m: Mode) -> String { m == .stuck ? "folder-stuck" : "folder" }
-    static func folder(_ m: Mode) -> URL? { d.string(forKey: folderKey(m)).map { URL(fileURLWithPath: $0) } }
-    static func setFolder(_ m: Mode, _ u: URL?) { d.set(u?.path, forKey: folderKey(m)) }
 
     private static func has(_ name: String, _ words: String) -> Bool { name.range(of: "\\b(\(words))\\b", options: [.regularExpression, .caseInsensitive]) != nil }
     /// What you called this strip last time, in any song. New strips are guessed from their name.
@@ -224,7 +233,8 @@ struct Main: View {
     @StateObject private var m = Model()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     static let what = ["mix": "The whole song, master chain on", "inst": "Everything but the vocal",
-                       "vox_dry": "The vocal without reverb and delay", "vox_full": "The vocal with reverb and delay"]
+                       "vox_dry": "The vocal without reverb and delay", "vox_full": "The vocal with reverb and delay",
+                       "vox_wet": "Only the vocal's reverb and delay"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -291,14 +301,15 @@ struct Main: View {
                 }
             }.frame(height: 330) }
             note(m.mode == .stuck ? "Two parts with the same name share a file. Noise and one-off sounds go in “background”. Reverb and delay buses are off in every file except “full”."
-                 : "Reverb and delay are off in vox_dry and on in vox_full. Is there some on a track inside the stack? Open the stack in Logic, then press Read again.")
+                 : m.planned.contains("vox_wet") ? "vox_dry is the vocal without reverb and delay, vox_wet is only the reverb and delay."
+                 : "Reverb and delay are off in vox_dry and on in vox_full. Is there some on a track inside the stack? Open the stack in Logic, then press Read again. If the vocal has a chorus, doubler or vocoder, put the reverb on a bus instead, or MixLens will hear too much of it.")
             if let s = m.heard.first(where: { $0.output == "No Output" && !$0.sends.isEmpty }) {
                 Label("\(s.name) is set to No Output in Logic, so only its sends will be heard, in every file. If you did that to bounce the reverb alone, set it back to Stereo Out and press Read again.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             HStack {
                 Text("Save in").foregroundStyle(.secondary)
-                Text(m.folder?.lastPathComponent ?? "no folder yet").lineLimit(1).truncationMode(.middle)
+                Text(m.folder.map { "\($0.deletingLastPathComponent().lastPathComponent) › \($0.lastPathComponent)" } ?? "no folder yet").lineLimit(1).truncationMode(.middle).help(m.folder?.path ?? "")
                 Spacer()
                 Button("Choose…", action: pickFolder)
             }
@@ -308,7 +319,7 @@ struct Main: View {
                 Button("Start") { m.start() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(m.missing != nil || m.busy)
             }
         }
-        if !m.message.isEmpty { Text(m.message).font(.callout).textSelection(.enabled) }
+        if !m.message.isEmpty { Text(m.message).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
     }
 
     private var stuckList: some View {
@@ -340,7 +351,7 @@ struct Main: View {
     }
 
     @ViewBuilder private var progress: some View {
-        Text(m.screen == .running ? "Bouncing \(m.song)" : m.message).font(.title3.bold()).textSelection(.enabled)
+        Text(m.screen == .running ? "Bouncing \(m.song)" : m.message).font(m.message.count > 60 && m.screen == .done ? .body : .title3.bold()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         ScrollView { VStack(alignment: .leading, spacing: 10) { ForEach(m.order, id: \.self) { f in
             HStack(spacing: 10) {
                 switch m.files[f] ?? .waiting {
@@ -367,8 +378,8 @@ struct Main: View {
             ForEach(m.problems, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").font(.callout) }
             if m.mode == .stuck, m.problems.isEmpty, m.order.allSatisfy({ [.done, .skipped].contains(m.files[$0]) }) { note("Next: open the Stuck? page in MixLens and pick this folder.") }
             HStack {
-                Button("Show the files") { if let f = m.folder { NSWorkspace.shared.open(f) } }
-                Button("Back") { m.message = ""; m.screen = .setup }
+                Button("Show the files") { if let f = m.folder { NSWorkspace.shared.open(f) } }.disabled(!m.order.contains { m.files[$0] == .done })
+                Button("Back") { m.message = ""; m.suggestFolder(); m.screen = .setup }
             }
         }
     }
@@ -378,7 +389,7 @@ struct Main: View {
         p.canChooseDirectories = true; p.canChooseFiles = false; p.canCreateDirectories = true
         p.directoryURL = m.folder?.deletingLastPathComponent()
         p.message = "Pick or make an empty folder for the files."
-        if p.runModal() == .OK { m.folder = p.url; Store.setFolder(m.mode, p.url) }
+        if p.runModal() == .OK, let u = p.url { m.pick(u) }
     }
 }
 

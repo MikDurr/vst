@@ -1,7 +1,7 @@
 // `--self-test`: runs the whole bounce order on a pretend Mixer, and the checks on made-up audio. Never touches Logic.
 import AVFoundation
 
-/// Behaves like Logic where it matters: while anything is soloed, strips that aren't look muted.
+/// Behaves like Logic where it matters: while anything is soloed, strips that aren't look muted, but still feed a soloed bus.
 private final class PretendDesk: Desk {
     let strips = [Strip(id: 0, name: "Drums"), Strip(id: 1, name: "Vocals", plugins: ["EQ", "Space"]), Strip(id: 2, name: "Verb"), Strip(id: 3, name: "Hall"),
                   Strip(id: 4, name: "Stereo Out", canMute: false, canSolo: false, isOutput: true, plugins: ["EQ", "Limiter"])]
@@ -19,7 +19,8 @@ private final class PretendDesk: Desk {
         func plays(_ s: String) -> Bool { !on.contains("mute \(s) 0") && (!soloed || on.contains("solo \(s) 0")) }
         var out = Set(["Drums", "Vocals"].filter(plays))
         for (fx, from) in [("Verb", ["Vocals"]), ("Hall", ["Vocals", "Drums"])] where !on.contains("mute \(fx) 0") {
-            out.formUnion(from.filter(plays).map { "\(fx) of \($0)" })
+            // A soloed bus still hears every track that sends to it, unless that track is really muted.
+            out.formUnion(from.filter { plays($0) || (on.contains("solo \(fx) 0") && !on.contains("mute \($0) 0")) }.map { "\(fx) of \($0)" })
         }
         if out.contains("Vocals") && !on.contains("bypass Vocals 1") { out.insert("Space") }
         if on.contains("bypass Stereo Out 0") && on.contains("bypass Stereo Out 1") { out.insert("no master") }
@@ -45,14 +46,21 @@ func selfTest() -> Bool {
     check("vox_dry is only the vocal, without its reverb plugin", d.heard["vox_dry"] == ["Vocals", "no master"])
     check("vox_full adds the vocal's reverbs", d.heard["vox_full"] == ["Vocals", "Space", "Verb of Vocals", "Hall of Vocals", "no master"])
     check("the Mixer is back", d.on.isEmpty && run.touched.isEmpty)
+    let withFull = fourFiles(parts, wet), withWet = fourFiles(parts, [])
+    check("vox_wet when the reverb is all on buses", withWet.last == "vox_wet" && fourFiles(parts, [d.strips[2].control(.bypass)]).last == "vox_wet")
+    check("vox_full when some is on the vocal, or none was picked", withFull.last == "vox_full" && fourFiles([1: .vocal], []).last == "vox_full")
     check("mutes are never read while something is soloed", !d.readMuteWhileSoloed)
-    check("progress is reported in order", log == fourFiles.flatMap { [$0, $0 + " done"] })
+    check("progress is reported in order", log == withFull.flatMap { [$0, $0 + " done"] })
 
-    for file in fourFiles {
+    for (files, wet) in [(withFull, wet), (["vox_wet"], [])] { for file in files {
         d = PretendDesk(); d.on = before; d.failOn = file
         run = Run(desk: d, parts: parts, wet: wet)
         check("a failure on \(file) still puts the Mixer back", (try? run.start()) == nil && d.on == before)
-    }
+    } }
+    d = PretendDesk(); d.on = ["solo Vocals 0"]
+    run = Run(desk: d, parts: parts)
+    check("vox_wet is only the vocal's reverbs", (try? run.start()) != nil && run.finished == withWet && d.heard["vox_wet"] == ["Verb of Vocals", "Hall of Vocals", "no master"])
+    check("the Mixer is back after vox_wet", d.on == ["solo Vocals 0"] && !d.readMuteWhileSoloed)
     d = PretendDesk(); d.on = before
     try? Run(desk: d, parts: parts, wet: wet).start()
     check("your own solo, mute and bypass come back", d.on == before && !d.readMuteWhileSoloed)
@@ -110,6 +118,13 @@ func selfTest() -> Bool {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bouncer-test-\(UUID().uuidString)")
     try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
+    let project = dir.appendingPathComponent("My song?.logicx"), first = dir.appendingPathComponent("My song? bounces")
+    func suggested(_ m: Mode) -> String { freeFolder(beside: project, m).path.replacingOccurrences(of: dir.path + "/", with: "") }
+    check("the folder goes next to the project", suggested(.analysis) == "My song? bounces" && suggested(.stuck) == "My song? stuck")
+    try! FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+    check("an empty folder is used again", suggested(.analysis) == "My song? bounces")
+    try! Data([1]).write(to: first.appendingPathComponent("mix.wav"))
+    check("a folder with files in it isn't", suggested(.analysis) == "My song? bounces 2")
     func write(_ name: String, _ hz: Double, _ gain: Double) {
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
         let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 100_000)!
@@ -118,15 +133,18 @@ func selfTest() -> Bool {
         let wav: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 24]
         try! AVAudioFile(forWriting: dir.appendingPathComponent(name + ".wav"), settings: wav).write(from: b)
     }
+    let four = ["mix", "inst", "vox_dry", "vox_full"]
     write("mix", 200, 0.5); write("inst", 300, 0.5); write("vox_dry", 400, 0.5); write("vox_full", 500, 0.5)
-    check("four different files are fine", AudioCheck.problems(in: dir, files: fourFiles, hasEffects: true).isEmpty)
+    check("four different files are fine", AudioCheck.problems(in: dir, files: four, hasEffects: true).isEmpty)
     write("inst", 200, 0.5); write("vox_full", 400, 0.5)
-    check("copies are caught", AudioCheck.problems(in: dir, files: fourFiles, hasEffects: true).count == 2)
-    check("no reverb picked, so dry and full may match", AudioCheck.problems(in: dir, files: fourFiles, hasEffects: false).count == 1)
+    check("copies are caught", AudioCheck.problems(in: dir, files: four, hasEffects: true).count == 2)
+    check("no reverb picked, so dry and full may match", AudioCheck.problems(in: dir, files: four, hasEffects: false).count == 1)
     write("inst", 300, 0); write("vox_full", 500, 0.5)
-    check("silence is caught", AudioCheck.problems(in: dir, files: fourFiles, hasEffects: true) == ["inst is silent."])
+    check("silence is caught", AudioCheck.problems(in: dir, files: four, hasEffects: true) == ["inst is silent."])
     write("inst", 300, 0.5); write("vox_dry", 400, 0)
-    check("a silent vox_dry says why", AudioCheck.problems(in: dir, files: fourFiles, hasEffects: true).first?.contains("buses you picked") == true)
+    check("a silent vox_dry says why", AudioCheck.problems(in: dir, files: four, hasEffects: true).first?.contains("buses you picked") == true)
+    write("vox_wet", 500, 0)
+    check("a silent vox_wet says why", AudioCheck.problems(in: dir, files: ["mix", "vox_wet"], hasEffects: true).first?.contains("aren't muted") == true)
     print(failed == 0 ? "All good." : "\(failed) failed.")
     return failed == 0
 }
