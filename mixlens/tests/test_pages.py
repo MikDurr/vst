@@ -156,21 +156,21 @@ def test_stuck_shows_rides_and_remembers_what_is_on_purpose(project):
     at = _open(project, "Stuck?")
     at.text_input(key="stk_folder").set_value(str(folder)).run()
     _click(at, "Find what's crowding it")
-    assert "Down 2.5 dB" in _text(at) and "Bars 9-12" in _text(at) and "Nothing stands out" not in _text(at)
+    assert "Down 3 dB" in _text(at) and "Bars 9-12" in _text(at) and "Nothing stands out" not in _text(at)
 
     _click(at, "This is on purpose")
     assert saved() == {"leave_alone": [[9, 12]]}
-    assert "Left alone: bars 9-12 (on purpose)" in _text(at) and "steady distance" in _text(at) and "Down 2.5 dB" not in _text(at)
+    assert "Left alone: bars 9-12 (on purpose)" in _text(at) and "equally well" in _text(at) and "Down 3 dB" not in _text(at)
     _click(at, "Undo")
-    assert saved() is None and "Down 2.5 dB" in _text(at)
+    assert saved() is None and "Down 3 dB" in _text(at)
 
     box = lambda: next(t for t in at.text_input if t.label.startswith("Where does the vocal sit best"))
     box().set_value("9-12").run()
-    assert saved() == {"target_bars": [9, 12]} and "Up 2.5 dB" in _text(at) and box().value == "9-12"
+    assert saved() == {"target_bars": [9, 12]} and "Up 3.5 dB" in _text(at) and box().value == "9-12"
     box().set_value("nine").run()
     assert "should look like 61-76" in _text(at) and saved() == {"target_bars": [9, 12]} and box().value == "9-12"
     box().set_value("").run()
-    assert saved() is None and "Down 2.5 dB" in _text(at) and not at.exception
+    assert saved() is None and "Down 3 dB" in _text(at) and not at.exception
 
 
 def test_stuck_without_a_vocal_never_mentions_rides(project):

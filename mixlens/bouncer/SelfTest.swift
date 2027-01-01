@@ -49,6 +49,17 @@ func selfTest() -> Bool {
     let withFull = fourFiles(parts, wet), withWet = fourFiles(parts, [])
     check("vox_wet when the reverb is all on buses", withWet.last == "vox_wet" && fourFiles(parts, [d.strips[2].control(.bypass)]).last == "vox_wet")
     check("vox_full when some is on the vocal, or none was picked", withFull.last == "vox_full" && fourFiles([1: .vocal], []).last == "vox_full")
+    let dreamy = [Strip(id: 0, name: "Vocals", plugins: ["Flanger", "ValhallaSu"], sends: ["Bus 6"]), Strip(id: 1, name: "Dreamy bus", plugins: ["EQ", "ValhallaSu"], bus: "Bus 6")]
+    let marked = markBuses([0: .vocal, 1: .other], dreamy, ticked: ["Dreamy bus / ValhallaSu"])
+    check("a ticked reverb on a bus marks the bus", marked == [0: .vocal, 1: .shared] && fourFiles(marked, [dreamy[1].control(.bypass, 1)]).last == "vox_wet")
+    check("a ticked reverb on the vocal marks no bus", markBuses([0: .vocal, 1: .other], dreamy, ticked: ["Vocals / ValhallaSu"]) == [0: .vocal, 1: .other])
+    check("a bus you've set stays as you set it", markBuses([1: .effect], dreamy, ticked: ["Dreamy bus / ValhallaSu"]) == [1: .effect])
+    check("reverbs are known by plugin name", ["ValhallaSu", "Cymatics S", "ChromaVerb", "Space Desi", "Tape Delay", "Echo"].allSatisfy(isReverb) && !["EQ", "OTT", "Flanger", "ClipDist", "Cymatics O"].contains(where: isReverb))
+    check("a new bus with a reverb on it is guessed as reverb", Store.part(for: Strip(id: 1, name: "self-test bus", plugins: ["ValhallaSu"], bus: "Bus 6")) == .shared)
+    let aux = Strip(id: 1, name: "Aux 10", plugins: ["Cymatics S"], bus: "Bus 6"), named = dreamy[1], plain = Strip(id: 1, name: "Drum bus", plugins: ["EQ"], bus: "Bus 6")
+    check("a reverb plugin beats an old No", busPart(named, saved: .other, refused: false) == .shared && busPart(aux, saved: .other, refused: true) == .shared)
+    check("a No you picked yourself stays", busPart(named, saved: .other, refused: true) == .other && busPart(named, saved: .effect, refused: false) == .effect)
+    check("a bus without reverb stays No", busPart(plain, saved: nil, refused: false) == .other && busPart(Strip(id: 1, name: "Aux 10", bus: "Bus 6"), saved: .shared, refused: false) == .other)
     check("mutes are never read while something is soloed", !d.readMuteWhileSoloed)
     check("progress is reported in order", log == withFull.flatMap { [$0, $0 + " done"] })
 
@@ -84,6 +95,11 @@ func selfTest() -> Bool {
     check("dry has no returns", d.heard["dry"] == ["Drums", "Vocals", "Space", "no master"])
     check("each part is alone and dry", d.heard["drums"] == ["Drums", "no master"] && d.heard["lead - vox"] == ["Vocals", "Space", "no master"])
     check("the Mixer is back after Stuck", d.on == ["solo Vocals 0", "bypass Stereo Out 1"] && !d.readMuteWhileSoloed)
+    d = PretendDesk(); d.on = before
+    let mixRun = Run(desk: d, parts: parts, wet: wet), stuckRun = Run(desk: d, parts: [2: .shared, 3: .shared], groups: two)
+    check("Both runs one after the other", (try? mixRun.start()) != nil && (try? stuckRun.start()) != nil && d.on == before && !d.readMuteWhileSoloed
+        && d.heard["vox_dry"] == ["Vocals", "no master"] && d.heard["dry"] == ["Drums", "Vocals", "Space", "no master"]
+        && Set(mixRun.finished).isDisjoint(with: stuckRun.finished) && Mode.both.steps == [.analysis, .stuck])
     d = PretendDesk(); d.on = ["mute Drums 0"]
     var skipped: [String] = []
     run = Run(desk: d, parts: [:], groups: two); run.onSkip = { skipped.append($0) }
@@ -107,6 +123,11 @@ func selfTest() -> Bool {
     check("tracks inside an open stack aren't parts of their own", sounds(song).map(\.id) == [0, 1])
     check("a stack inside the vocal is found, however deep", [2, 3].allSatisfy { isInside(song[$0], song) { $0.name == "Vocals" } } && ![0, 1, 4].contains { isInside(song[$0], song) { $0.name == "Vocals" } })
     check("the drums' path is its own", vocalPath(song, [song[0]]).map(\.id) == [0, 6])
+    // Discoed: the Vocals stack is closed, and what's inside it sends to a bus only the Bass is seen sending to.
+    let shut = [Strip(id: 0, name: "Bass", isStack: true, sends: ["Bus 11"], bus: "Bus 8", output: "Stereo Out"), Strip(id: 1, name: "Vocals", isStack: true, bus: "Bus 7", output: "Stereo Out"),
+                Strip(id: 2, name: "hyperpop bus", bus: "Bus 11", output: "Stereo Out")]
+    check("a closed vocal stack lists every bus", vocalBuses(shut, [shut[1]]).map(\.id) == [2])
+    check("an open one lists only its own", vocalBuses(song, [song[1]]).map(\.id) == [3, 5])
     check("the bus the whole vocal runs through can't be muted", mainBuses([song[1]]) == ["Bus 8"] && mainBuses([song[0]]).isEmpty)
 
     let good = ["WAVE", "24-bit", "44.1 kHz", "Interleaved", "None", "Offline", "Off"]
@@ -123,6 +144,10 @@ func selfTest() -> Bool {
     func suggested(_ m: Mode) -> String { freeFolder(beside: project, m).path.replacingOccurrences(of: dir.path + "/", with: "") }
     check("the folder goes next to the project", suggested(.analysis) == "My song? bounces" && suggested(.stuck) == "My song? stuck")
     try! FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+    let both = dir.appendingPathComponent("Both bounces 2"), apart = stuckFolder(for: both)
+    try? FileManager.default.createDirectory(at: both, withIntermediateDirectories: true); try? Data([1]).write(to: both.appendingPathComponent("dry.wav"))
+    check("Both gives the Stuck files their own folder", apart.lastPathComponent == "Both stuck" && stuckFolder(for: dir.appendingPathComponent("v1")).lastPathComponent == "v1 stuck")
+    check("a Stuck file is moved there", move("dry", both, apart) && FileManager.default.fileExists(atPath: apart.appendingPathComponent("dry.wav").path) && !move("dry", both, apart))
     check("an empty folder is used again", suggested(.analysis) == "My song? bounces")
     try! Data([1]).write(to: first.appendingPathComponent("mix.wav"))
     check("a folder with files in it isn't", suggested(.analysis) == "My song? bounces 2")

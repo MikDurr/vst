@@ -109,6 +109,16 @@ def _fit(a: np.ndarray, n: int) -> np.ndarray:
     return a[:, :n] if a.shape[-1] >= n else np.pad(a, ((0, 0), (0, n - a.shape[-1])))
 
 
+def _song_end(audio: dict[str, np.ndarray], sr: int, under_db: float) -> int:
+    """The sample where the song is over: the last half second any file is within `under_db` of `dry`'s loud parts.
+    A bounce that runs on past it only holds plugin hiss, which would be judged like music."""
+    step = sr // 2
+    level = {k: np.array([db(v[:, i: i + step]) for i in range(0, v.shape[-1], step)]) for k, v in audio.items()}
+    playing = np.flatnonzero(np.max(list(level.values()), axis=0) > np.percentile(level[DRY], 90) - under_db)
+    n = audio[DRY].shape[-1]
+    return min(n, (int(playing[-1]) + 1) * step) if len(playing) else n
+
+
 def _length(seconds: float) -> str:
     return f"{seconds:.1f} s" if seconds >= 0.95 else f"{seconds * 1000:.0f} ms"
 
@@ -152,9 +162,14 @@ def check_group_set(audio: dict[str, np.ndarray], sr: int, cfg: Config, bar_s: f
     # both `dry` and the longest group still run. Whether they start together is settled by the sum below.
     as_bounced, n = audio, min(audio[DRY].shape[-1], max(v.shape[-1] for v in groups.values()))
     audio = {k: _fit(v, n) for k, v in audio.items()}
+    notes: list[str] = []
+    end = _song_end({k: v for k, v in audio.items() if k not in (FULL, VERB)}, sr, cfg.get("stuck.song_end_db", 35.0))
+    if n - end > 5 * sr:
+        at = f"in bar {first_bar + int((end - 1) / sr / bar_s)}" if bar_s else f"at {end // sr // 60}:{end // sr % 60:02d}"
+        notes.append(f"The song ends {at}, so the near-silence after it isn't judged. Move Logic's end marker there and it'll bounce faster too.")
+        audio = {k: v[:, :end] for k, v in audio.items()}
     dry = audio[DRY]
     groups = {k: audio[k] for k in groups}
-    notes: list[str] = []
 
     warn, stop = cfg.get("stuck.sum_warn_db", -30.0), cfg.get("stuck.sum_stop_db", -15.0)
 

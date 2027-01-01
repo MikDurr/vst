@@ -183,14 +183,14 @@ def choose(findings: list[Finding], n: int) -> list[Finding]:
 
 
 def update_rides(rep: Report, want: RideSettings, cfg: Config, bars: tuple[int, int] | None = None) -> None:
-    """Work the rides out again with these settings, from what's already measured. A clash can be why the vocal
-    sinks, so a ride up waits until it's fixed."""
+    """Work the rides out again with these settings, from what's already measured. A ride up says so when a clash
+    in the same bars may be why the vocal sinks."""
     rep.rides = rides = find_rides(rep.rides.drift, cfg, want, bars)
     for r in (r for r in rides.rides if r.move > 0):
         for k, f in enumerate(rep.findings, 1):
             spans = [(f.first, f.last), *f.also]
             if f.kind == CLASH and set(f.groups) & set(rides.drift.vocals) and any(a <= r.last and r.first <= b for a, b in spans):
-                r.wait = f"Fix the clash in finding {k} first, then run this again. It may be all this needs."
+                r.notes.append(f"Finding {k} is a clash with the vocal in the same bars. If you fix that first, you may need less than this.")
                 break
 
 

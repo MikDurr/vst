@@ -16,6 +16,7 @@ struct Strip: Identifiable, Equatable {
     var bus = ""                // the bus it listens to: stacks and reverb returns have one, tracks don't
     var output = ""             // "Stereo Out", "Bus 7" or "No Output"
     var isReturn: Bool { !bus.isEmpty && !isStack && !isOutput }
+    var fileRow: String { "file \(id)" }
     func control(_ kind: Kind, _ nth: Int = 0) -> Control { Control(strip: id, stripName: name, kind: kind, nth: nth) }
 }
 
@@ -47,6 +48,32 @@ enum Part: String, CaseIterable, Codable {
     case other, vocal, effect, shared
 }
 
+/// Whether a plugin is a reverb or delay, by the name Logic shows, which it cuts short ("ValhallaSu").
+func isReverb(_ plugin: String) -> Bool { plugin.range(of: "valhalla|verb|space desi|cymatics s|chromav|delay|dly|echo|raum|blackhole", options: [.regularExpression, .caseInsensitive]) != nil }
+/// What a bus most likely is. Logic's own names ("Aux 10") mean something else in every song, so answers saved for those don't count.
+/// A saved "No" only beats a reverb plugin when you picked it yourself (`refused`), as older ones may just be what was there.
+func busPart(_ s: Strip, saved: Part?, refused: Bool) -> Part {
+    let own = s.name.wholeMatch(of: #/(Aux|Bus) \d+/#) == nil
+    if own, refused { return .other }
+    if own, let saved, [.effect, .shared].contains(saved) { return saved }
+    if s.plugins.contains(where: isReverb) { return .shared }
+    if own, let saved, saved == .other { return .other }
+    return s.name.range(of: "\\b(reverb|rev|verb|delay|echo|hall|plate|room)\\b", options: [.regularExpression, .caseInsensitive]) != nil ? .shared : .other
+}
+/// The buses that can be reverb for these vocals: the ones they reach. What sits in a closed stack can't be read, and may send
+/// to any bus, so then it's all of them.
+func vocalBuses(_ strips: [Strip], _ vocals: [Strip]) -> [Strip] {
+    let closed = vocals.contains { v in v.isStack && !strips.contains { !$0.isOutput && !v.bus.isEmpty && $0.output == v.bus } }
+    return (closed ? strips : vocalPath(strips, vocals)).filter { $0.isReturn && !mainBuses(vocals).contains($0.bus) }
+}
+/// How a ticked reverb or delay plugin is remembered.
+func pluginID(_ s: Strip, _ plugin: String) -> String { "\(s.name) / \(plugin)" }
+/// A bus with a ticked plugin is a reverb bus. Shared, as that also comes out right when only the vocal uses it.
+func markBuses(_ parts: [Int: Part], _ strips: [Strip], ticked: Set<String>) -> [Int: Part] {
+    let found = strips.filter { s in s.isReturn && (parts[s.id] ?? .other) == .other && s.plugins.contains { ticked.contains(pluginID(s, $0)) } }
+    return parts.merging(found.map { ($0.id, .shared) }) { $1 }
+}
+
 /// The Mixer and bounce window, real or pretend.
 protocol Desk: AnyObject {
     var strips: [Strip] { get }
@@ -55,8 +82,11 @@ protocol Desk: AnyObject {
     func bounce(_ file: String) throws
 }
 
-/// What the files are for: the Analyze page's four, or one per part for the Stuck? page.
-enum Mode: String, CaseIterable { case analysis, stuck }
+/// What the files are for: the Analyze page's four, one per part for the Stuck? page, or one after the other.
+enum Mode: String, CaseIterable {
+    case analysis, stuck, both
+    var steps: [Mode] { self == .both ? [.analysis, .stuck] : [self] }
+}
 
 /// The reverb is bounced on its own (vox_wet) when it's all on buses. A plugin on the vocal itself can't be soloed, so then
 /// MixLens has to subtract vox_dry from vox_full, which only works if the vocal sounds the same in every bounce.
@@ -99,10 +129,23 @@ func stuckFiles(_ groups: [PartFile], reverb: Bool) -> [String] { (reverb ? ["fu
 
 /// Where to save: a folder next to the Logic project, named after it. If it already has files in it, the next free number.
 func freeFolder(beside project: URL, _ mode: Mode) -> URL {
-    let name = project.deletingPathExtension().lastPathComponent + (mode == .stuck ? " stuck" : " bounces"), files = FileManager.default
-    return (1...).lazy.map { project.deletingLastPathComponent().appendingPathComponent($0 == 1 ? name : "\(name) \($0)", isDirectory: true) }.first {
+    freeFolder(in: project.deletingLastPathComponent(), project.deletingPathExtension().lastPathComponent + (mode == .stuck ? " stuck" : " bounces"))
+}
+/// Where the Stuck files go when both are bounced: "My song stuck" for "My song bounces", next to it.
+func stuckFolder(for bounces: URL) -> URL {
+    freeFolder(in: bounces.deletingLastPathComponent(), bounces.lastPathComponent.replacing(#/ bounces( \d+)?$/#, with: "") + " stuck")
+}
+private func freeFolder(in parent: URL, _ name: String) -> URL {
+    let files = FileManager.default
+    return (1...).lazy.map { parent.appendingPathComponent($0 == 1 ? name : "\(name) \($0)", isDirectory: true) }.first {
         !files.fileExists(atPath: $0.path) || (try? files.contentsOfDirectory(atPath: $0.path))?.allSatisfy { $0.hasPrefix(".") } == true
     }!
+}
+
+/// Move a finished file to another folder, made when it's first needed.
+func move(_ file: String, _ from: URL, _ to: URL) -> Bool {
+    try? FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
+    return (try? FileManager.default.moveItem(at: from.appendingPathComponent(file + ".wav"), to: to.appendingPathComponent(file + ".wav"))) != nil
 }
 
 /// Seconds left, from how long one file takes. The current file never counts as less than nothing.

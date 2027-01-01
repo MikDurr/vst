@@ -52,24 +52,46 @@ def test_a_steady_vocal_has_nothing_to_ride(tmp_path, cfg):
     assert moves(rep) == [] and STEADY in render_text(rep)
 
 
-def test_the_overall_vocal_level_never_changes_the_rides(tmp_path, cfg):
-    """Loud, tucked in, or nearly inaudible: the same rides, word for word. The vocal rests in every bar."""
+def test_a_buried_vocal_goes_up_first_and_the_rides_stay(tmp_path, cfg):
     g = band()
-    sing = louder(g["vocals"], 3, 9, 12) * (np.arange(N) % SR < 0.6 * SR)
-    g["guitars"], g["synths"] = louder(g["guitars"], 4, 17, 20), louder(g["synths"], 4, 17, 20)
-    said = []
-    for db in (0, -12, 6, -50):
-        rep = go(tmp_path / str(db), {**g, "vocals": sing * 10 ** (db / 20)}, cfg)
-        said.append([(r.first, r.last, r.move, r.why, r.confidence) for r in rep.rides.rides])
-        text = render_text(rep).lower()
-        assert not any(w in text for w in ("too quiet", "buried", "too low"))
-    assert len(said[0]) == 2 and all(s == said[0] for s in said)
+    g["vocals"] = louder(g["vocals"], 3, 9, 12)
+    fine, buried = (go(tmp_path / str(db), {**g, "vocals": g["vocals"] * 10 ** (db / 20)}, cfg) for db in (0, -7))
+    assert fine.rides.whole == 0 and buried.rides.whole >= 3 and "Turn the whole vocal up" in render_text(buried)
+    assert [m[:2] for m in moves(fine)] == [m[:2] for m in moves(buried)] == [(9, 12)]
+
+
+def test_quieter_music_never_turns_the_vocal_down(tmp_path, cfg):
+    """It's easier to hear there, but no louder than anywhere else, so a cut would only make it soft."""
+    g = {k: louder(x, 0 if k == "vocals" else -5, 9, 12) for k, x in band().items()}
+    assert moves(go(tmp_path, g, cfg)) == []
+
+
+def test_a_cut_stops_at_the_vocals_own_usual_level(tmp_path, cfg):
+    g = {k: louder(x, 1.5 if k == "vocals" else -5, 9, 12) for k, x in band().items()}
+    assert moves(go(tmp_path, g, cfg)) == [(9, 12, -1.5)]
+
+
+def test_a_part_that_moves_into_the_vocals_range_is_named(tmp_path, cfg):
+    """The music is as loud as before by its level, but the synths now sit right on the words."""
+    away, on = noise(6, 6000, 14000, 0.05), noise(7, 1000, 3500, 0.05)
+    synths = away.copy()
+    synths[8 * SR: 12 * SR] = on[8 * SR: 12 * SR]
+    rep = go(tmp_path, {"vocals": noise(1), "guitars": noise(2, rms=0.015), "synths": synths}, cfg)
+    ride, = rep.rides.rides
+    assert (ride.first, ride.last) == (9, 12) and ride.move > 0 and "covers it most is the synths" in ride.why
+
+
+def test_music_too_dense_for_a_ride_says_what_to_cut(tmp_path, cfg):
+    g = band()
+    rep = go(tmp_path, {**g, "synths": louder(g["synths"], 14, 9, 12)}, cfg)
+    ride, = rep.rides.rides
+    assert ride.move == 4.0 and any("also cut the synths about" in n for n in ride.notes) and ride.after < rep.rides.aim
 
 
 def test_louder_music_gets_a_ride_up_and_the_blame(tmp_path, cfg):
     g = band()
     rep = go(tmp_path, {"vocals": g["vocals"], "music": louder(g["guitars"], 4, 9, 12)}, cfg)
-    assert moves(rep) == [(9, 12, 3.0)]
+    assert moves(rep) == [(9, 12, 4.0)]
     assert "music is 4 dB louder" in rep.rides.rides[0].why and "vocal stays put" in rep.rides.rides[0].why
 
 
@@ -77,7 +99,7 @@ def test_a_louder_vocal_gets_a_ride_down_and_the_blame(tmp_path, cfg):
     g = band()
     rep = go(tmp_path, {**g, "vocals": louder(g["vocals"], 3, 9, 12)}, cfg)
     (first, last, move), = moves(rep)
-    assert (first, last) == (9, 12) and -2.5 <= move <= -2 and "vocal itself is 3 dB louder" in rep.rides.rides[0].why
+    assert (first, last) == (9, 12) and -3 <= move <= -2.5 and "vocal itself is 3 dB louder" in rep.rides.rides[0].why
     assert rep.rides.rides[0].confidence == "high"
 
 
@@ -87,11 +109,14 @@ def test_a_sub_on_its_own_is_not_a_vocal_problem(tmp_path, cfg):
     assert moves(rep) == []
 
 
-def test_a_quieter_vocal_part_is_left_alone(tmp_path, cfg):
+def test_a_quieter_vocal_part_is_left_alone_unless_it_is_lost(tmp_path, cfg):
     g = band()
-    rep = go(tmp_path, {**g, "vocals": louder(g["vocals"], -10, 9, 12)}, cfg)
+    g["vocals"] = louder(g["vocals"] * 2, -10, 9, 12)
+    rep = go(tmp_path / "soft", g, cfg)
     assert moves(rep) == [] and rep.rides.quiet == [(9, 12)]
     assert "Left alone: bars 9-12 (a quieter vocal part)." in render_text(rep)
+    lost = go(tmp_path / "lost", {**g, "vocals": louder(g["vocals"], -5, 9, 12)}, cfg)
+    assert [(a, b) for a, b, m in moves(lost) if m > 0] == [(9, 12)] and not lost.rides.quiet
 
 
 def test_a_drift_on_purpose_is_left_alone(tmp_path, cfg):
@@ -123,14 +148,12 @@ def test_too_little_song_says_so(tmp_path, cfg):
     assert "isn't enough of the song" in go(tmp_path, g, cfg).rides.message
 
 
-def test_a_ride_up_waits_for_a_clash_with_the_vocal(tmp_path, cfg):
+def test_a_ride_up_mentions_a_clash_with_the_vocal(tmp_path, cfg):
     g = {"vocals": noise(1), "guitars": noise(2, 80, 250), "synths": noise(3, 6000, 12000)}
     crowd = louder(noise(5, 300, 5000, 1e-6), 97, 9, 12)       # guitars as loud as the vocal, right on top of it
     rep = go(tmp_path, {**g, "guitars": louder(g["guitars"], 6, 9, 12) + crowd, "synths": louder(g["synths"], 6, 9, 12)}, cfg)
     ride, = rep.rides.rides
-    assert ride.move > 0 and "Fix the clash" in ride.wait
-    text = render_text(rep)
-    assert "wait" in text and "up 3 dB" not in text
+    assert ride.move > 0 and any("is a clash with the vocal" in n for n in ride.notes)
 
 
 def test_vocals_are_known_by_name(cfg):

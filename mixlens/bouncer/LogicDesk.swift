@@ -174,7 +174,11 @@ final class LogicDesk: Desk {
         guard let output = strips.first(where: \.isOutput) else { throw Stop(why: "Couldn't find Stereo Out in the Mixer.") }
         guard !FileManager.default.fileExists(atPath: wav.path) else { throw Stop(why: "\(file).wav is already in that folder. Nothing was replaced.") }
         try toggle(output.control(.bounce))
-        let options = try wait("Logic's bounce window", 15) { panel("OK") }
+        guard let options = try? wait("Logic's bounce window", 15, { panel("OK") }) else {
+            let stopped = stopPressed.isSet
+            cancelBounce(before)        // someone may have clicked through it, so Logic can be asking for a file name or bouncing
+            throw Stop(why: stopped ? "Stopped." : "Logic's bounce window didn't show up, or it was clicked before the app got to it. If you pressed OK or Bounce in Logic yourself, delete the file that made. Then start again, and don't press anything in Logic until the app asks you to pick the folder.")
+        }
         do { try agree(options) } catch { click(options, "Cancel"); throw error }
         click(options, "OK")
 

@@ -63,7 +63,8 @@ walk away. Build and install it with `bouncer/build.sh` (needs Xcode); it lands 
 Logic's own buttons, so macOS asks for Accessibility permission once, and the mouse and keyboard have to be left alone
 while it runs.
 
-1. Close your stacks in Logic, open the app and pick a mode: **Mix analysis** or **Stuck?**.
+1. Close your stacks in Logic, open the app and pick a mode: **Mix analysis**, **Stuck?**, or **Both** to do one after the
+   other in one go. Both puts the Stuck files in a folder of their own, next to the first.
 2. Press **Read my Mixer**, then fill in what that mode asks for (below).
 3. Check the folder and press Start. It suggests a new one next to your Logic project, like `My song bounces` or `My song stuck`
    (with a number if that one already has files in it), and makes it when you start. **Choose…** picks another.
@@ -74,7 +75,8 @@ It says how long the run should take before you start, and what's left while it 
 last time, so the first estimate for a song is a guess (about 2 minutes a file).
 
 **Mix analysis** makes four files. Tick the vocal, then whatever adds its reverb and delay: a bus, a plugin, or both. To
-pick a plugin on a track inside a stack, open that stack in Logic and read again.
+pick a plugin on a track inside a stack, open that stack in Logic and read again. Ticking a plugin on a bus
+marks the whole bus. The app can't see where tracks inside a closed stack send to, so then it lists every bus.
 
 | File | How it's bounced |
 |---|---|
@@ -211,20 +213,25 @@ A song's **Vocal chain** tab starts from the vocal you're after and works out th
 
 ## Vocal rides
 
-The **Stuck?** page and `mixlens stuck FOLDER` also list where the vocal drifts from its own usual distance to the music, and how many dB to
-move it back. It's only compared with itself in this song, never with references, so a tucked-in vocal stays tucked in.
+The **Stuck?** page and `mixlens stuck FOLDER` also list where the vocal is harder or easier to hear than usual in this song, and how
+many dB to move it. "Heard" is the Speech Intelligibility Index: how far the vocal stands above the music in each range, with the ranges
+that carry words counting most. Every spot is matched to the song's own usual, so a tucked-in vocal stays tucked in, with two limits:
+
+- If the song's usual is under 35% (the tucked-in references sit at 31-39%, the rest around 53%), the whole vocal goes up first.
+- A ride down never takes the vocal below its own usual level, so quieter music is never a reason to turn it down.
 
 - The vocal is every bounce with `vocal`, `vocals`, `vox`, `voice`, `vocoder`, `bgv` or `bgvs` in its name. The music is everything else.
 - **Only want rides?** Three files are enough: `vocals.wav`, `music.wav` (everything else) and `dry.wav`. Not `inst.wav`,
   which stuck mode ignores. The clash checks are skipped, as they need the music in separate groups.
 - Keep the master chain off. A limiter changes the levels being measured.
-- Quieter vocal parts are left alone, a ride never goes over 3 dB, and a ride up waits when a clash could be the cause.
+- A ride up names the part that covers the vocal and the range, and how much to cut there if 4 dB up isn't enough. Down is 3 dB at most.
+- Quieter vocal parts are left alone, unless less than 22% gets through.
 - On the page, type the bars where the vocal sits best, or click **This is on purpose** on a ride. Both are saved in
   the song's `song.yaml`, where you can also set them by hand:
 
 ```yaml
 vocal_rides:
-  target_bars: [13, 28]        # where the vocal sits best; without it, the song's own usual distance
+  target_bars: [13, 28]        # where the vocal sits best; without it, how well you usually hear it
   leave_alone: [[89, 108]]     # drifts on purpose
   vocal_groups: [vocals, chops]
 ```

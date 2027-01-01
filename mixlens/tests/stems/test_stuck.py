@@ -127,6 +127,19 @@ def test_bounces_may_end_at_different_points(cfg, seconds):
     assert gs.dry.shape == gs.groups["vocals"].shape == gs.groups["bass"].shape
 
 
+def test_hiss_after_the_song_ends_is_not_judged(tmp_path, cfg):
+    hiss = 0.0006 * np.random.default_rng(90).standard_normal(8 * SR)
+    g = {k: np.concatenate([v, hiss if k == "drums" else 0 * hiss]) for k, v in quiet_band().items()}
+    rep = run(bounce(tmp_path, g), cfg)
+    assert rep.findings == [] and rep.last_bar == BARS and any("ends in bar 16" in n for n in rep.notes)
+
+
+def test_a_quiet_outro_is_still_judged(cfg):
+    a = {k: np.concatenate([v, 0.05 * v[:, :8 * SR]], axis=1) for k, v in _group_arrays().items()}     # 26 dB down
+    gs = check_group_set(a, SR, cfg)
+    assert gs.dry.shape == a["dry"].shape and not any("song ends" in n for n in gs.notes)
+
+
 def test_a_different_start_point_still_stops(cfg):
     a = _group_arrays()
     a["bass"] = a["bass"][:, 2 * SR:]
@@ -303,6 +316,29 @@ def test_a_missing_part_is_named_by_range_note_and_bars(cfg):
         check_group_set(a, SR, cfg, bar_s=1.0)
     with pytest.raises(ValueError, match=r"at 0:04-0:12, that's"):         # no tempo: times instead
         check_group_set(a, SR, cfg)
+
+
+def _one_layer_changes():
+    """A synth stack where one layer plays differently on every bounce, alone in bars 6-11, next to vocals that always change."""
+    layer = lambda seed: np.stack([noise(700, 3000, 0.04, seed, (6, 11))] * 2)
+    g = _group_arrays()
+    dry = g.pop("dry") - g["vocals"] - g["guitars"] * (np.abs(layer(1)) > 0) + 0.0
+    g["guitars"] = g["guitars"] * (layer(1) == 0)
+    g["synths"], dry = g["synths"] * 3 + layer(80), dry + g["synths"] * 2 + layer(81)
+    g["vocals"], voice = (np.stack([noise(300, 3000, 0.05, s, (1, 4))] * 2) for s in (82, 83))
+    return {**g, "dry": dry + voice}
+
+
+def test_a_stack_with_one_changing_layer_is_not_a_missing_part(cfg):
+    gs = check_group_set(_one_layer_changes(), SR, cfg, bar_s=1.0)
+    assert any(n.startswith("Synths and vocals play a little differently") for n in gs.notes)
+
+
+def test_a_changing_layer_does_not_hide_a_missing_part(cfg):
+    a = _one_layer_changes()
+    a["dry"] = a["dry"] + np.stack([noise(700, 3000, 0.12, 84, (6, 11))] * 2)
+    with pytest.raises(ValueError, match="part is missing.*in bars 6-11"):
+        check_group_set(a, SR, cfg, bar_s=1.0)
 
 
 def test_each_kick_file_is_timed_by_its_own_hits(tmp_path, cfg):

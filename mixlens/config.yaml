@@ -182,6 +182,7 @@ stuck:
     - {name: mids, low: 500, high: 2000}
     - {name: presence, low: 2000, high: 6000}
     - {name: air, low: 6000, high: 16000}
+  song_end_db: 35.0          # after the last moment within this of the loud parts, the song is over
   sum_warn_db: -30.0         # dry - sum(groups), against dry
   sum_stop_db: -15.0
   start_min_gain: 0.5        # a bounce that starts late is found in dry at this share of its volume or more
@@ -220,15 +221,18 @@ stuck:
     min_active_s: 2.0        # skip blocks with less vocal than this
     active_lu: 20.0          # the vocal counts within this of its loudest moment, so breaths don't
     music_lu: 25.0           # and the music within this of its loud moments, so a cappella spots don't
-    mid_hz: [300, 5000]      # the second reading, so a big sub or bright hats don't look like a vocal problem
     quiet_part_db: 6.0       # a vocal this far under its own usual level is a quieter part, not a drift
-    tolerance_db: 1.5        # a drift smaller than this is left alone
-    mid_min_db: 1.0          # and the second reading has to agree by this much
-    strength: 0.75           # how much of the drift to take out, so sections still feel different
-    max_db: 3.0
+    # how much of the vocal gets through the music, 0 to 1. 41 references sit at 0.53, their tucked-in ones at 0.31-0.39
+    audible: 0.35            # when the song's usual is under this, the whole vocal goes up first
+    audible_quiet: 0.22      # quieter parts only go up when they're under this
+    whole_min_db: 1.0        # a whole-vocal move smaller than this isn't worth it
+    whole_max_db: 6.0
+    tolerance_db: 1.0        # a ride smaller than this is left out
+    max_up_db: 4.0
+    max_down_db: 3.0         # and never below the vocal's own usual level
+    close: 0.03              # still this far short after the ride: say what to cut in the music
+    room_max_db: 4.0         # and by how much at most
     join_db: 1.0             # neighbouring blocks this close in amount become one ride
-    far_off_db: 4.0          # drifts over this get a note, as the ride won't cover them
-    agree_db: 1.0            # high confidence: the two readings this close,
-    steady_db: 5.0           # and the level inside the block this steady
+    steady_db: 5.0           # high confidence: the level inside the block is this steady
     jumpy_db: 8.0            # over this, even out the phrases first
-    max_shown: 6
+    max_shown: 8

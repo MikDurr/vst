@@ -1,7 +1,8 @@
-"""Vocal rides: where the vocal drifts from its own usual distance to the music, and how far to move it back.
+"""Vocal rides: where the vocal is harder or easier to hear than in the rest of the song, and how far to move it.
 
-The vocal is only ever compared with itself in this song, never with references or a fixed level, so a tucked-in
-vocal stays tucked in. Turning the whole vocal up or down changes nothing here."""
+Every spot is matched to how well the vocal usually gets through the music (`audibility.py`), so a tucked-in vocal
+stays tucked in. Two limits keep it from being buried: the usual itself can't be under `audible`, and a ride down
+never takes the vocal below its own usual level, so quieter music isn't a reason to turn it down."""
 from __future__ import annotations
 
 import re
@@ -10,19 +11,20 @@ from pathlib import Path
 
 import numpy as np
 import yaml
-from scipy.signal import butter, sosfiltfilt
 
 from mixlens.config import Config
 from mixlens.dsp.loudness import momentary_lufs_series
+from mixlens.stems import audibility as aud
+from mixlens.stems.fixes import hz_range, the
 from mixlens.stems.loader import GroupSet
 from mixlens.stems.zones import HIGH, MEDIUM
 
 Span = tuple[int, int]                 # first and last bar, inclusive, as in Logic
 QUIET, PURPOSE = "quiet", "purpose"    # why a block is left alone
-STEADY = "Your vocal keeps a steady distance from the music. Nothing to ride."
+STEADY = "You can hear your vocal about equally well all the way through. Nothing to ride."
 HOW = ("Do it with a Gain plugin last on the vocal stack, and automate its gain. Automation you already have is in the bounces, "
        "so these moves go on top of it.")
-LISTEN = "The vocal should feel equally tucked in, not clearer."
+LISTEN = "You can follow the vocal the whole way through, and it never jumps in front."
 NO_REVERB = "The reverb isn't counted, because `full` minus `dry` mixes the vocal's reverb with everything else's."
 
 
@@ -44,7 +46,9 @@ class Drift:
     use: np.ndarray                    # frames where both really play
     vocal_lu: np.ndarray
     music_lu: np.ndarray
-    mid_gap: np.ndarray
+    voice: np.ndarray                  # the vocal's power by band, on its own finer frames
+    parts: dict[str, np.ndarray]       # and each music part's, background sounds under ""
+    sung: np.ndarray                   # the bar each of those frames is in, or -1 where nobody sings
     first: int
     last: int
     sections: list[Span]
@@ -52,12 +56,12 @@ class Drift:
 
 @dataclass
 class Level:
-    """Medians over some frames, in LU: the vocal against the music (full and 300 Hz-5 kHz), and each by itself."""
+    """Medians over some frames, in LU, and how much of the vocal is heard."""
     gap: float
-    mid: float
     vocal: float
     music: float
     spread: float = 0.0
+    curve: np.ndarray | None = None    # how much is heard with the vocal at each of `aud.GAINS`
 
 
 @dataclass
@@ -73,13 +77,13 @@ class Ride:
     first: int
     last: int
     move: float                        # dB, plus is up
-    off: float                         # how far the vocal is from its usual spot, plus is sticking out
-    mid_off: float
+    off: float                         # how far the vocal is from its usual distance to the music
+    heard: float                       # how much of it gets through as it is, 0 to 1
+    after: float                       # and with this move, and the whole vocal's if there's one
     spread: float
     confidence: str
     why: str
     notes: list[str] = field(default_factory=list)
-    wait: str = ""                     # something to fix first, instead of this move
     whole: Span = (0, 0)               # all its bars, when only some of them are shown
 
     @property
@@ -94,6 +98,9 @@ class RideReport:
     quiet: list[Span] = field(default_factory=list)
     on_purpose: list[Span] = field(default_factory=list)
     target: Level | None = None
+    whole: float = 0.0                 # dB to turn the whole vocal up first
+    heard: float = 0.0                 # how much of the vocal usually gets through, before anything
+    aim: float = 0.0                   # and what every spot is matched to
     target_bars: Span | None = None
     more: int = 0                      # smaller rides that aren't shown
     message: str = ""                  # said when there are no rides
@@ -101,8 +108,14 @@ class RideReport:
 
     @property
     def compared(self) -> str:
-        where = f"where it sits in {bar_list([self.target_bars])}" if self.target_bars else "where your vocal usually sits in this song"
-        return f"Compared with {where}, not with your references."
+        where = f"how well you hear it in {bar_list([self.target_bars])}" if self.target_bars else "how well you usually hear your vocal in this song"
+        return f"Every spot is compared with {where}."
+
+    @property
+    def first(self) -> str:
+        """What to do before any ride, when the whole vocal is hard to hear."""
+        return (f"Turn the whole vocal up {self.whole:g} dB first. Usually only about {_pct(self.heard)} of it gets through the music. Tucked-in "
+                "vocals on finished records still keep about 35-40%." + (" The rides below go on top of that." if self.rides else "")) if self.whole else ""
 
 
 def read_ride_settings(raw) -> RideSettings:
@@ -159,11 +172,6 @@ def _loudness(x: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
     return t, lufs + 20 * np.log10(rms)
 
 
-def _mids(x: np.ndarray, sr: int, cfg: Config) -> np.ndarray:
-    lo, hi = cfg.get("stuck.rides.mid_hz", [300, 5000])
-    return sosfiltfilt(butter(4, [lo, hi], "bandpass", fs=sr, output="sos"), x)
-
-
 def make_spans(first: int, last: int, sections: list[Span], leave_alone: list[Span], size: int) -> list[Span]:
     """Blocks of `size` bars, counted afresh from each section, and cut where a left-alone range begins or ends."""
     inside = lambda bars: {b for b in bars if first < b <= last}
@@ -182,10 +190,14 @@ def _amount(x: float) -> str:
     return f"{abs(_round(x)):g} dB"
 
 
+def _pct(x: float) -> str:
+    return f"{100 * x:.0f}%"
+
+
 def _why(vocal: float, music: float, off: float) -> str:
-    """Which of the two moved. `vocal` and `music`: how far each is from its own usual level."""
-    if (vocal - music) * off <= 0:     # medians of a gap and of its two sides can disagree when neither moves much
-        return "The distance between them shifts here, though neither moves much by itself."
+    """Which of the two moved, or nothing when neither did much. `vocal` and `music`: how far each is from its own usual level."""
+    if (vocal - music) * off <= 0 or max(abs(vocal), abs(music)) < 1.0:
+        return ""
     louder = lambda x: "louder" if x > 0 else "quieter"
     if abs(vocal) >= 2 * abs(music):
         return f"The vocal itself is {_amount(vocal)} {louder(vocal)} here."
@@ -195,34 +207,36 @@ def _why(vocal: float, music: float, off: float) -> str:
     return f"Both move here: the vocal is {_amount(vocal)} {louder(vocal)} and the music is {_amount(music)} {louder(music)}."
 
 
-def _ride(blocks: list[Block], moves: list[float], target: Level, cfg: Config, clashes_checked: bool) -> Ride:
+def _ride(blocks: list[Block], moves: list[float], rep: RideReport, d: Drift, cfg: Config) -> Ride:
     """One ride over neighbouring blocks that move the same way."""
-    get = lambda k, d: cfg.get(f"stuck.rides.{k}", d)
-    mid_of = lambda f: float(np.median([f(b.level) for b in blocks]))
-    off, mid = mid_of(lambda v: v.gap) - target.gap, mid_of(lambda v: v.mid) - target.mid
-    apart = max(abs((b.level.gap - target.gap) - (b.level.mid - target.mid)) for b in blocks)
-    spread = max(b.level.spread for b in blocks)
-    notes = []
-    if off < -get("far_off_db", 4.0):
-        notes.append("The rest may be something covering it, so " + ("check the clashes." if clashes_checked else
-                     "bounce the music as separate groups to check for clashes."))
-    elif off > get("far_off_db", 4.0):
-        notes.append("It's further out than that, but do this much first and listen.")
+    get = lambda k, x: cfg.get(f"stuck.rides.{k}", x)
+    mid_of, target = (lambda f: float(np.median([f(b.level) for b in blocks]))), rep.target
+    move, off = _round(float(np.median(moves))), mid_of(lambda v: v.gap) - target.gap
+    spread, a, b = max(x.level.spread for x in blocks), blocks[0].first, blocks[-1].last
+    now, after = (mid_of(lambda v: aud.at(v.curve, g)) for g in (0.0, rep.whole + move))
+    why = [f"{'Only about' if move > 0 else 'It sticks out: about'} {_pct(now)} of the vocal gets through here, against {_pct(rep.heard)} usually.",
+           _why(mid_of(lambda v: v.vocal) - target.vocal, mid_of(lambda v: v.music) - target.music, off)]
+    notes, k = [], (d.sung >= a) & (d.sung <= b)
+    voice, parts = d.voice[:, k], {n: p[:, k] for n, p in d.parts.items()}
+    if move > 0 and (who := aud.cover(voice, parts, skip="")):
+        where = f"around {hz_range(who[1], who[2])}"
+        why.append(f"What covers it most is {the(who[0])}, {where}.")
+        if after < rep.aim - get("close", 0.03):
+            cut = aud.room(voice, parts, rep.whole + move, who, rep.aim, get("room_max_db", 4.0))
+            notes.append(f"Turning it up isn't enough here, so also cut {the(who[0])} about {cut:g} dB {where} while the vocal sings.")
     if spread > get("jumpy_db", 8.0):
         notes.append("The level jumps around inside these bars, so even out the phrases first.")
-    sure = apart <= get("agree_db", 1.0) and spread <= get("steady_db", 5.0)
-    return Ride(blocks[0].first, blocks[-1].last, _round(float(np.median(moves))), off, mid, spread, HIGH if sure else MEDIUM,
-                _why(mid_of(lambda v: v.vocal) - target.vocal, mid_of(lambda v: v.music) - target.music, off), notes,
-                whole=(blocks[0].first, blocks[-1].last))
+    sure = off * move < 0 and spread <= get("steady_db", 5.0)
+    return Ride(a, b, move, off, now, after, spread, HIGH if sure else MEDIUM, " ".join(w for w in why if w), notes, whole=(a, b))
 
 
-def _move(level: Level, target: Level, cfg: Config) -> float:
-    """How far to move a block, or 0 when it's close enough or only the lows or highs of the music changed."""
-    get = lambda k, d: cfg.get(f"stuck.rides.{k}", d)
-    off, mid = level.gap - target.gap, level.mid - target.mid
-    if abs(off) < get("tolerance_db", 1.5) or abs(mid) < get("mid_min_db", 1.0) or off * mid < 0:
-        return 0.0
-    return _round(-np.sign(off) * min(get("strength", 0.75) * min(abs(off), abs(mid)), get("max_db", 3.0)))
+def _move(level: Level, rep: RideReport, aim: float, cfg: Config) -> float:
+    """How far to move a block so it's heard as well as `aim`, or 0 when it's close enough."""
+    get = lambda k, x: cfg.get(f"stuck.rides.{k}", x)
+    need = aud.gain_for(level.curve, aim) - rep.whole
+    if need < 0:                       # a cut only takes off what the vocal has over its own usual level
+        need = -min(-need, max(level.vocal - rep.target.vocal, 0.0), get("max_down_db", 3.0))
+    return _round(min(need, get("max_up_db", 4.0))) if abs(need) >= get("tolerance_db", 1.0) else 0.0
 
 
 def _join(spans: list[Span]) -> list[Span]:
@@ -245,10 +259,12 @@ def measure(gs: GroupSet, cfg: Config, vocal_groups: list[str], bar_s: float, fi
     vocal, music = sum(gs.groups[k] for k in names), sum(gs.groups[k] for k in rest) + (0 if gs.background is None else gs.background)
     t, v = _loudness(vocal, gs.sr)
     m = _loudness(music, gs.sr)[1]
-    mid = _loudness(_mids(vocal, gs.sr, cfg), gs.sr)[1] - _loudness(_mids(music, gs.sr, cfg), gs.sr)[1]
     use = (v >= v.max() - get("active_lu", 20.0)) & (m >= np.percentile(m, 95) - get("music_lu", 25.0))
     bar, last = first_bar + np.floor(t / bar_s).astype(int), first_bar + int(np.ceil(gs.seconds / bar_s)) - 1
-    return Drift(names, rest, bar, use, v, m, mid, first_bar, last, list(sections))
+    voice = aud.band_power(vocal, gs.sr)
+    parts = {k: aud.band_power(gs.groups[k], gs.sr) for k in rest} | ({} if gs.background is None else {"": aud.band_power(gs.background, gs.sr)})
+    near = np.clip(np.searchsorted(t, (np.arange(voice.shape[1]) * aud.HOP + aud.N_FFT / 2) / gs.sr), 0, len(t) - 1)
+    return Drift(names, rest, bar, use, v, m, voice, parts, np.where(use[near], bar[near], -1), first_bar, last, list(sections))
 
 
 def find_rides(d: Drift, cfg: Config, want: RideSettings, bars: Span | None = None) -> RideReport:
@@ -259,7 +275,7 @@ def find_rides(d: Drift, cfg: Config, want: RideSettings, bars: Span | None = No
     gone = [n for n in want.vocal_groups if _plain(n) not in {_plain(k) for k in d.vocals}]
     if gone:
         rep.notes.append(f"`vocal_groups` in song.yaml lists {', '.join(gone)}, but there's no bounce with that name.")
-    gap, last = d.vocal_lu - d.music_lu, d.last
+    gap, last, everything = d.vocal_lu - d.music_lu, d.last, sum(d.parts.values())
 
     def level(a: int, b: int, least_s: float) -> Level | None:
         """Medians over the usable frames of bars a to b, or None with too little vocal there."""
@@ -267,7 +283,9 @@ def find_rides(d: Drift, cfg: Config, want: RideSettings, bars: Span | None = No
         if k.sum() * 0.1 < least_s or not k.any():         # one frame every 0.1 s
             return None
         lo, hi = np.percentile(gap[k], [25, 75])
-        return Level(*(float(np.median(x[k])) for x in (gap, d.mid_gap, d.vocal_lu, d.music_lu)), float(hi - lo))
+        s = (d.sung >= a) & (d.sung <= b)
+        return Level(*(float(np.median(x[k])) for x in (gap, d.vocal_lu, d.music_lu)), float(hi - lo),
+                     aud.heard_at(d.voice[:, s], everything[:, s])) if s.any() else None
 
     spans = make_spans(d.first, last, d.sections, want.leave_alone, int(get("block_bars", 4)))
     blocks = [Block(a, b, lv) for a, b in spans if (lv := level(a, b, get("min_active_s", 2.0)))]
@@ -279,7 +297,6 @@ def find_rides(d: Drift, cfg: Config, want: RideSettings, bars: Span | None = No
             b.left_alone = QUIET
     left = [b for b in blocks if not b.left_alone]
     shown = lambda ranges: [(a, b) for a, b in ranges if not bars or (a <= bars[1] and b >= bars[0])]
-    rep.quiet = shown(_join([(b.first, b.last) for b in blocks if b.left_alone == QUIET]))
     rep.on_purpose = shown(_join([(max(a, d.first), min(b, last)) for a, b in want.leave_alone if a <= last and b >= d.first]))
 
     rep.target = level(*want.target_bars, 0.0) if want.target_bars else None
@@ -289,23 +306,32 @@ def find_rides(d: Drift, cfg: Config, want: RideSettings, bars: Span | None = No
     if not rep.target and len(left) < 3:
         rep.message = "There isn't enough of the song here to know where your vocal usually sits, so there are no rides."
         return rep
-    rep.target = rep.target or Level(*(float(np.median([getattr(b.level, k) for b in left])) for k in ("gap", "mid", "vocal", "music")))
+    rep.target = rep.target or Level(*(float(np.median([getattr(b.level, k) for b in left])) for k in ("gap", "vocal", "music")))
+    usual_at = lambda g: aud.at(rep.target.curve, g) if rep.target_bars else float(np.median([aud.at(b.level.curve, g) for b in left]))
+    rep.heard = usual_at(0.0)
+    if not rep.target_bars and rep.heard < (floor := get("audible", 0.35)):       # bars you picked are right as they are
+        up = _round(min(next((g for g in aud.GAINS if g >= 0 and usual_at(g) >= floor), 99.0), get("whole_max_db", 6.0)))
+        rep.whole = up if up >= get("whole_min_db", 1.0) else 0.0
+    rep.aim = usual_at(rep.whole)
+    # A quieter part stays quieter, as long as it can be heard at all.
+    soft = {id(b): mv for b in blocks if b.left_alone == QUIET and (mv := _move(b.level, rep, min(get("audible_quiet", 0.22), rep.aim), cfg)) > 0}
+    rep.quiet = shown(_join([(b.first, b.last) for b in blocks if b.left_alone == QUIET and id(b) not in soft]))
 
     runs: list[list[tuple[Block, float]]] = []
-    for b in left:
-        mv = _move(b.level, rep.target, cfg)
+    for b in (b for b in blocks if not b.left_alone or id(b) in soft):
+        mv = soft.get(id(b)) or _move(b.level, rep, rep.aim, cfg)
         run = runs[-1] if runs else []
         near = [x for _b, x in run] + [mv]
         if mv and run and run[-1][0].last + 1 == b.first and mv * run[-1][1] > 0 and max(near) - min(near) <= get("join_db", 1.0):
             run.append((b, mv))
         elif mv:
             runs.append([(b, mv)])
-    rides = [_ride([b for b, _m in r], [x for _b, x in r], rep.target, cfg, len(d.music) > 1) for r in runs]
+    rides = [_ride([b for b, _m in r], [x for _b, x in r], rep, d, cfg) for r in runs]
     if bars:
         rides = [r for r in rides if r.first <= bars[1] and r.last >= bars[0]]
         for r in rides:
             r.first, r.last = max(r.first, bars[0]), min(r.last, bars[1])
-    best = sorted(rides, key=lambda r: -r.weight)[:int(get("max_shown", 6))]
+    best = sorted(rides, key=lambda r: -r.weight)[:int(get("max_shown", 8))]
     rep.rides, rep.more = sorted(best, key=lambda r: r.first), len(rides) - len(best)
     rep.message = "" if rides else "Nothing to ride in these bars." if bars and runs else STEADY
     return rep
@@ -317,16 +343,24 @@ def bar_list(spans: list[Span]) -> str:
     return ("bars " if len(spans) > 1 or "-" in text[0] else "bar ") + (", ".join(text[:-1]) + " and " + text[-1] if len(text) > 1 else text[0])
 
 
+def numbers(r: Ride) -> str:
+    return f"heard {_pct(r.heard)}, {_pct(r.after)} after, {r.off:+.1f} dB from its usual distance, spread {r.spread:.1f} dB"
+
+
+def usual_numbers(rep: RideReport) -> str:
+    return (f"Vocal: {', '.join(rep.drift.vocals)}. Heard {_pct(rep.heard)}, matched to {_pct(rep.aim)}. "
+            f"Usual distance from the music: {rep.target.gap:+.1f} LU")
+
+
 def render_rides(rep: RideReport, details: bool = False) -> list[str]:
     """The rides as lines of text."""
-    out = ["Vocal rides", rep.compared, ""]
+    out = ["Vocal rides", rep.compared, ""] + ([rep.first, ""] if rep.first else [])
     wide = max((len(bar_list([(r.first, r.last)])) for r in rep.rides), default=0)
     for r in rep.rides:
-        move = "wait" if r.wait else f"{'up' if r.move > 0 else 'down'} {abs(r.move):g} dB"
-        out.append(f"  {bar_list([(r.first, r.last)]):<{wide}}   {move:<11}  {r.wait or r.why}" + ("" if r.wait else f"  ({r.confidence} confidence)"))
-        out += [f"  {'':<{wide}}   {'':<11}  {n}" for n in ([] if r.wait else r.notes)]
+        out.append(f"  {bar_list([(r.first, r.last)]):<{wide}}   {'up' if r.move > 0 else 'down'} {abs(r.move):g} dB  {r.why}  ({r.confidence} confidence)")
+        out += [f"  {'':<{wide}}   {n}" for n in r.notes]
         if details:
-            out.append(f"  {'':<{wide}}   {'':<11}  · {r.off:+.1f} dB from usual, {r.mid_off:+.1f} dB in the mids, spread {r.spread:.1f} dB")
+            out.append(f"  {'':<{wide}}   · {numbers(r)}")
     if rep.message:
         out.append(rep.message)
     out.append("")
@@ -336,11 +370,11 @@ def render_rides(rep: RideReport, details: bool = False) -> list[str]:
         out.append(f"Left alone: {bar_list(rep.quiet)} (a quieter vocal part).")
     if rep.on_purpose:
         out.append(f"Left alone: {bar_list(rep.on_purpose)} (on purpose, from song.yaml).")
-    if any(not r.wait for r in rep.rides):
+    if rep.rides:
         out += [HOW, f"Listen for: {LISTEN[0].lower()}{LISTEN[1:]}"]
     if rep.rides or rep.message == STEADY:
         out.append(NO_REVERB)
     out += [f"Note: {n}" for n in rep.notes]
     if details and rep.target:
-        out.append(f"  · Vocal: {', '.join(rep.drift.vocals)}. Usual distance from the music: {rep.target.gap:+.1f} LU, {rep.target.mid:+.1f} LU in the mids")
+        out.append(f"  · {usual_numbers(rep)}")
     return out

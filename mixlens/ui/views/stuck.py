@@ -14,7 +14,7 @@ from mixlens.pipeline import trusted_song_range
 from mixlens.stems.background import is_background
 from mixlens.stems.loader import DRY, FULL, VERB, scan_folder
 from mixlens.stems.report import CLASH, NOTHING, Finding, Report, Settings, parse_bars, read_settings, run, update_rides
-from mixlens.stems.rides import HOW, LISTEN, NO_REVERB, STEADY, Ride, bar_list, save_ride_settings
+from mixlens.stems.rides import HOW, LISTEN, NO_REVERB, STEADY, Ride, bar_list, numbers, save_ride_settings, usual_numbers
 from mixlens.stems.zones import BUILDUP, CULPRIT, MIXED, PAIR
 from views.analyze import _discover_songs
 from views.compare import _refs_have_vocals
@@ -67,13 +67,15 @@ READ_HELP = """\
 "Too much" means more than this song usually has in that range, or more than your references have. A problem that runs
 through the whole song only shows up if the song has at least 3 measured references.
 
-**Vocal rides** are bars where the vocal drifts from its own usual distance to the music in this song. They never compare
-it with your references or say it's too quiet, so a tucked-in vocal stays tucked in.
+**Vocal rides** make every part of the vocal about as easy to hear as the rest. For each spot, MixLens works out how much of
+the vocal gets through the music, counting most the ranges that carry the words (1-4 kHz) and what else is playing there.
 
-- Quieter vocal parts are left alone, and a ride never goes over 3 dB.
+- A tucked-in vocal stays tucked in. If most of it is covered through the whole song, you're told to turn it all up first.
+- A ride down only takes off what the vocal has over its own usual level. Quieter music never gets the vocal turned down.
+- A ride up says which part covers the vocal and where. If turning it up isn't enough, it says how much to cut there.
+- Quieter vocal parts are left alone, unless you can barely hear them.
 - **Where does the vocal sit best?** Give the bars where it already feels right, and the rest is matched to those.
 - **This is on purpose** drops a ride and stops those bars counting towards what's usual, so other rides can shift a little.
-- **Wait** means the vocal clashes with another part there. Fix that first, as it may be all it needs.
 """
 
 
@@ -248,13 +250,14 @@ def _rides(rep: Report, settings: Settings, yml: Path, cfg, bars) -> None:
     key = f"stuck_target_{yml}"
     st.session_state[key] = "{}-{}".format(*want.target_bars) if want.target_bars else ""      # what's saved, always
     st.columns([2, 3])[0].text_input("Where does the vocal sit best? (bars, optional)", key=key, placeholder="e.g. 13-28", on_change=_save_target,
-                    args=(yml, key, want), help="Bars where the vocal already feels right. Leave it blank to use the song's own usual distance.")
+                    args=(yml, key, want), help="Bars where the vocal already feels right. Leave it blank to match how well you usually hear it in this song.")
     if error := st.session_state.pop("_stuck_ride_error", None):
         st.warning(error)
     for note in r.notes:
         st.caption(note)
-    if r.message:
-        theme.callout(f"<b>{html.escape(r.message)}</b>")
+    for said in (r.first, r.message):
+        if said:
+            theme.callout(f"<b>{html.escape(said)}</b>")
     for ride in r.rides:
         _ride_card(ride, yml, want)
     if r.more:
@@ -266,24 +269,21 @@ def _rides(rep: Report, settings: Settings, yml: Path, cfg, bars) -> None:
         c1.caption(f"Left alone: {bar_list([span])} (on purpose).")
         c2.button("Undo", key=f"btn_ride_undo_{span[0]}_{span[1]}", on_click=_save,
                   args=(yml, want.target_bars, [s for s in want.leave_alone if s != span], "Those bars count again."))
-    if any(not x.wait for x in r.rides):
+    if r.rides:
         st.markdown(f"**How:** {HOW}\n\n**Listen for:** {LISTEN}")
     if r.rides or r.message == STEADY:
         st.caption(NO_REVERB)
     if r.target:
         with st.container(key="help_stk_rides"):
             with st.expander("Show the numbers"):
-                st.markdown(f"- Vocal: {', '.join(r.drift.vocals)}. Usual distance from the music: {r.target.gap:+.1f} LU, {r.target.mid:+.1f} LU in the mids\n"
-                            + "\n".join(f"- {bar_list([(x.first, x.last)])}: {x.off:+.1f} dB from usual, {x.mid_off:+.1f} dB in the mids, "
-                                        f"spread {x.spread:.1f} dB" for x in r.rides))
+                st.markdown("\n".join([f"- {usual_numbers(r)}"] + [f"- {bar_list([(x.first, x.last)])}: {numbers(x)}" for x in r.rides]))
 
 
 def _ride_card(r: Ride, yml: Path, want) -> None:
-    esc, move = html.escape, "Wait" if r.wait else f"{'Up' if r.move > 0 else 'Down'} {abs(r.move):g} dB"
-    where = bar_list([(r.first, r.last)])
-    notes = "".join(f'<p class="caveat">{esc(n)}</p>' for n in ([] if r.wait else r.notes))
-    conf = "" if r.wait else f'<p class="conf">{esc(r.confidence.capitalize())} confidence</p>'
-    st.markdown(f'<div class="rec"><div class="top"><span class="chip {"note" if r.wait else "raise" if r.move > 0 else "thin"}">{move}</span>'
-                f"<h4>{where[0].upper() + where[1:]}</h4></div>{conf}<p>{esc(r.wait or r.why)}</p>{notes}</div>", unsafe_allow_html=True)
+    esc, up, where = html.escape, r.move > 0, bar_list([(r.first, r.last)])
+    notes = "".join(f'<p class="caveat">{esc(n)}</p>' for n in r.notes)
+    st.markdown(f'<div class="rec"><div class="top"><span class="chip {"raise" if up else "thin"}">{"Up" if up else "Down"} {abs(r.move):g} dB</span>'
+                f'<h4>{where[0].upper() + where[1:]}</h4></div><p class="conf">{esc(r.confidence.capitalize())} confidence</p><p>{esc(r.why)}</p>{notes}</div>',
+                unsafe_allow_html=True)
     st.button("This is on purpose", key=f"ignore_ride_{r.whole[0]}_{r.whole[1]}", on_click=_save,
               args=(yml, want.target_bars, [*want.leave_alone, r.whole], f"{where[0].upper() + where[1:]} left alone."))

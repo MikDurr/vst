@@ -8,7 +8,7 @@ enum AudioCheck {
         let peaks = sounds.map { peak($0.1) ?? 0 }
         var out = zip(sounds, peaks).filter { $0.1 < 0.0001 }.map(\.0).map {
             $0.0 == "vox_dry" && hasEffects ? "vox_dry is silent. The vocal itself probably runs through one of the buses you picked, so don't pick that one."
-                : $0.0 == "vox_wet" ? "vox_wet is silent. Check that the reverb and delay buses you picked aren't muted in Logic." : "\($0.0) is silent."
+                : $0.0 == "vox_wet" ? "vox_wet is silent. Check that the vocal really sends to the reverb and delay buses you picked, and that they aren't muted in Logic." : "\($0.0) is silent."
         }
         for (i, a) in sounds.enumerated() {
             // Copies peak at the same level, which saves reading most pairs in full.
